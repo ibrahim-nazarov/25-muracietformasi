@@ -37,6 +37,9 @@ STUDENT_COLS = {
     "course": "Kurs",
 }
 
+# Tələbə sheet-indəki parol sütunu (hash saxlanır). Keşə daxil edilmir.
+PASSWORD_COL = "password_hash"
+
 CURRICULUM_COLS = {
     "subject": "Fənnin adı",
     "credits": "Kredit",
@@ -164,6 +167,39 @@ def get_student(fin):
         if r.get(STUDENT_COLS["fin"], "").upper() == fin.upper():
             return {k: r.get(h, "") for k, h in STUDENT_COLS.items()}
     return None
+
+
+def _student_password_row(fin):
+    """Tələbənin parol xanasını keşsiz oxuyur: (sətir nömrəsi, sütun nömrəsi, hash).
+    Tələbə tapılmasa sətir nömrəsi None olur."""
+    ws = _spreadsheet().worksheet(STUDENTS_TAB)
+    values = ws.get_all_values()
+    headers = [h.strip() for h in values[0]] if values else []
+    fin_idx = _col_index(headers, STUDENT_COLS["fin"]) - 1
+    pw_col = _col_index(headers, PASSWORD_COL)
+    target = fin.strip().upper()
+    for row_no, row in enumerate(values[1:], start=2):
+        if len(row) > fin_idx and row[fin_idx].strip().upper() == target:
+            value = row[pw_col - 1].strip() if len(row) >= pw_col else ""
+            return row_no, pw_col, value
+    return None, pw_col, ""
+
+
+def get_password_hash(fin):
+    _, _, value = _student_password_row(fin)
+    return value
+
+
+def set_password_hash(fin, value):
+    """value="" olarsa parol sıfırlanır: tələbə növbəti girişdə FIN ilə yeni parol təyin edir."""
+    row_no, col_no, _ = _student_password_row(fin)
+    if row_no is None:
+        raise ValueError("Tələbə tapılmadı.")
+    ws = _spreadsheet().worksheet(STUDENTS_TAB)
+    ws.batch_update([{
+        "range": rowcol_to_a1(row_no, col_no),
+        "values": [[value]],
+    }])
 
 
 def list_tutors():
