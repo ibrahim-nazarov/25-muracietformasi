@@ -30,7 +30,6 @@ STATUS_REVIEW = "Müraciətinizə baxılır"
 STATUS_APPROVED = "Müraciətiniz təsdiq edildi"
 STATUS_CANCELLED = "Müraciətiniz ləğv edildi"
 STATUSES = [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED]
-WAITING = (STATUS_RECEIVED, STATUS_REVIEW)
 
 # Tələbə tərəfi (izləmə xətti dəyişməyib)
 STUDENT_STATUS_CLASS = {
@@ -318,6 +317,15 @@ def verify_password(password, stored):
         return False
 
 
+def receipt_links(apps):
+    """Boş olmayan, təkrarsız qəbz linkləri (sıra ilə)."""
+    links = []
+    for a in apps:
+        if a["receipt"] and a["receipt"] not in links:
+            links.append(a["receipt"])
+    return links
+
+
 # ---------- Giriş ----------
 
 def set_login_view(view):
@@ -550,9 +558,13 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         return f"{s['subject']} · {s['semester']} · {s['credits']} kredit"
 
     if by_tutor:
-        tail = '<span class="pill pill-neutral">Tutor tərəfindən</span>'
+        tail = '<span class="pill pill-neutral">Tutor tərəfindən · tarix məhdudiyyəti yoxdur</span>'
+        upload_label = "Ödənişin qəbzi (istəyə bağlı)"
+        upload_help = "Boş buraxsanız, müraciət 'Tutor tərəfindən qəbz yüklənmədi' kimi qeyd olunacaq."
     else:
         tail = f'<span class="pill pill-review">Bitmə: {esc(fmt_dt(deadline))}</span>'
+        upload_label = "Ödənişin qəbzi (PDF, JPG və ya PNG)"
+        upload_help = "Seçdiyiniz bütün fənnlər üçün bir qəbz yükləyin."
 
     st.markdown(
         f'<span class="pill pill-receipt">Açıq semestr: {esc(season_label(season))}</span> '
@@ -581,9 +593,9 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
                 key=f"{form_key}_second",
             )
         receipt = st.file_uploader(
-            "Ödənişin qəbzi (PDF, JPG və ya PNG)",
+            upload_label,
             type=["pdf", "jpg", "jpeg", "png"],
-            help="Seçdiyiniz bütün fənnlər üçün bir qəbz yükləyin.",
+            help=upload_help,
             key=f"{form_key}_receipt",
         )
         submitted = st.form_submit_button("Müraciət et", type="primary")
@@ -603,9 +615,9 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         problems.append("Eyni fənni iki dəfə seçmək olmaz.")
     if len(chosen_keys) > remaining:
         problems.append(f"Ən çox {remaining} fənn seçə bilərsiniz.")
-    if receipt is None:
+    if receipt is None and not by_tutor:
         problems.append("Qəbzi yükləyin.")
-    elif receipt.size > MAX_RECEIPT_MB * 1024 * 1024:
+    if receipt is not None and receipt.size > MAX_RECEIPT_MB * 1024 * 1024:
         problems.append(f"Fayl {MAX_RECEIPT_MB} MB-dan böyük ola bilməz.")
 
     if problems:
@@ -615,8 +627,10 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
 
     chosen = [by_key[k] for k in chosen_keys]
 
-    ext = Path(receipt.name).suffix.lower()
-    file_name = f"{safe_filename(student['name'])}_{now:%Y-%m-%d_%H-%M-%S}{ext}"
+    file_name = None
+    if receipt is not None:
+        ext = Path(receipt.name).suffix.lower()
+        file_name = f"{safe_filename(student['name'])}_{now:%Y-%m-%d_%H-%M-%S}{ext}"
     date_text = now.strftime("%d.%m.%Y %H:%M:%S")
 
     # Hər seçilmiş fənn üçün ayrı sətir, eyni tələbə məlumatı və eyni qəbz linki
@@ -645,7 +659,7 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
     try:
         db.create_applications(
             records,
-            receipt_bytes=receipt.getvalue(),
+            receipt_bytes=receipt.getvalue() if receipt is not None else None,
             receipt_name=file_name,
         )
     except Exception as e:
@@ -655,9 +669,13 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
 
     if by_tutor:
         msg = f"{student['name']} üçün {len(chosen)} fən üzrə müraciət yaradıldı."
+        if receipt is None:
+            msg += " Qəbz tutor tərəfindən yüklənmədi."
     else:
         msg = f"{len(chosen)} fən üzrə müraciətiniz qəbul edildi."
+
     st.session_state["flash"] = msg
+    st.session_state.pop("t_app_row", None)  # yeni müraciət avtomatik seçilsin
     st.rerun()
 
 
@@ -735,29 +753,38 @@ def my_applications(fin):
         st.markdown(student_app_card(a), unsafe_allow_html=True)
 
 
-# ---------- Tutor: köməkçilər ----------
+# ---------- Tutor: naviqasiya ----------
 
 def open_group(group):
     st.session_state["t_group"] = group
     st.session_state.pop("t_fin", None)
+    st.session_state.pop("t_app_row", None)
 
 
 def open_student(group, fin):
     st.session_state["t_group"] = group
     st.session_state["t_fin"] = fin
+    st.session_state.pop("t_app_row", None)
 
 
 def go_groups():
     st.session_state.pop("t_group", None)
     st.session_state.pop("t_fin", None)
+    st.session_state.pop("t_app_row", None)
 
 
 def go_group():
     st.session_state.pop("t_fin", None)
+    st.session_state.pop("t_app_row", None)
 
 
 def clear_fin_search():
     st.session_state.pop("t_search_fin", None)
+    st.session_state.pop("t_app_row", None)
+
+
+def select_app(row):
+    st.session_state["t_app_row"] = row
 
 
 def build_roster(tutor_name):
@@ -815,15 +842,17 @@ def tutor_info_cards(tutor):
     )
 
 
+# ---------- Tutor: müraciət yaratma və parol ----------
+
 def tutor_apply_form(student, tutor):
-    """Tutor tələbə adından müraciət yaradır."""
+    """Tutor tələbə adından müraciət yaradır. Tarix məhdudiyyəti yoxdur, qəbz istəyə bağlıdır."""
     season = tutor["season"]
     if season_key(season) == "":
         st.info("Açıq semestr təyin edilməyib. Tutorlar cədvəlində 'Semestr' xanasını doldurun.")
         return
     st.caption(
         f"{student['name']} üçün müraciət yaradırsınız. "
-        "Fənlər açıq semestrə və tələbənin ixtisasına görə göstərilir."
+        "Fənlər açıq semestrə və tələbənin ixtisasına görə göstərilir. Maksimum 2 fən."
     )
     application_form(
         student,
@@ -873,11 +902,14 @@ def password_block(student):
             st.rerun()
 
 
+# ---------- Tutor: müraciət detalı (balları + qəbz) ----------
+
 def app_header_html(app, receipt_no=None):
     kind = status_kind(app["status"])
     result_text = esc(app["result"]) or "—"
     receipt_pill = (
-        f'<span class="pill pill-receipt">🧾 Qəbz {receipt_no}</span>' if receipt_no else ""
+        f'<span class="pill pill-receipt">🧾 Qəbz {receipt_no}</span>' if receipt_no else
+        '<span class="pill pill-neutral">Qəbz yoxdur</span>'
     )
     return (
         f'<div class="card k-{kind}"><div class="head"><div>'
@@ -973,8 +1005,65 @@ def receipt_block(link, n, covered, key):
     )
 
 
+def application_browser(student_fin, apps):
+    """Sol: müraciətlər və qəbz nişanları. Sağ: seçilmiş fənnin balları və qəbzi."""
+    if not apps:
+        st.info("Bu tələbənin hələ müraciəti yoxdur.")
+        return
+
+    ordered = sorted(apps, key=lambda a: a["row"], reverse=True)  # ən yenisi əvvəldə
+    links = receipt_links(ordered)
+    receipt_no = {link: n for n, link in enumerate(links, start=1)}
+
+    selected = st.session_state.get("t_app_row")
+    if selected not in {a["row"] for a in ordered}:
+        selected = ordered[0]["row"]
+        st.session_state["t_app_row"] = selected
+    current = next(a for a in ordered if a["row"] == selected)
+
+    left, right = st.columns([2, 3], gap="large")
+
+    with left:
+        st.markdown('<div class="section">Müraciətlər</div>', unsafe_allow_html=True)
+        for a in ordered:
+            is_sel = a["row"] == selected
+            n = receipt_no.get(a["receipt"])
+            receipt_tag = (
+                f'<span class="pill pill-receipt">🧾 Qəbz {n}</span>'
+                if n
+                else '<span class="pill pill-neutral">Qəbz yoxdur</span>'
+            )
+            with st.container(border=True):
+                st.markdown(
+                    f'<div class="card-title">{esc(a["subject"])}</div>'
+                    f'<div class="card-meta">{esc(a["semester"])} · {esc(a["credits"])} kredit</div>'
+                    f'<div class="card-meta">{esc(a["date"])}</div>'
+                    f'<div class="pills left">{status_badge(a["status"])}{receipt_tag}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.button(
+                    "● Seçilib" if is_sel else "Bax",
+                    key=f"app_{a['row']}",
+                    on_click=select_app,
+                    args=(a["row"],),
+                    type="primary" if is_sel else "secondary",
+                    use_container_width=True,
+                )
+
+    with right:
+        score_form(current, receipt_no.get(current["receipt"]))
+        link = current["receipt"]
+        if link:
+            covered = [a for a in ordered if a["receipt"] == link]
+            receipt_block(link, receipt_no[link], covered, key=f"{student_fin}_{receipt_no[link]}")
+        else:
+            st.warning("Tutor tərəfindən qəbz yüklənmədi.")
+
+
+# ---------- Tutor: tələbə paneli ----------
+
 def student_detail(member, tutor, back_label=None, back_cb=None):
-    """Tələbənin tam paneli: müraciətlər, yeni müraciət, qəbzlər, parol."""
+    """Tələbənin tam paneli: müraciətlər (qəbzlə birlikdə), yeni müraciət, parol."""
     s = member["student"]
     apps = member["apps"]
 
@@ -991,37 +1080,12 @@ def student_detail(member, tutor, back_label=None, back_cb=None):
         unsafe_allow_html=True,
     )
 
-    # Eyni qəbz linki olan müraciətlər eyni nömrəni alır
-    links = []
-    for a in apps:
-        if a["receipt"] and a["receipt"] not in links:
-            links.append(a["receipt"])
-    receipt_no = {link: n for n, link in enumerate(links, start=1)}
-
-    tab_apps, tab_new, tab_receipts, tab_pw = st.tabs([
-        "Müraciətlər",
-        "Yeni müraciət",
-        f"Ödəniş qəbzləri ({len(links)})",
-        "Parol",
-    ])
+    tab_apps, tab_new, tab_pw = st.tabs(["Müraciətlər", "Yeni müraciət", "Parol"])
 
     with tab_apps:
-        if not apps:
-            st.info("Bu tələbənin hələ müraciəti yoxdur.")
-        for a in apps:
-            score_form(a, receipt_no.get(a["receipt"]))
-
+        application_browser(s["fin"], apps)
     with tab_new:
         tutor_apply_form(s, tutor)
-
-    with tab_receipts:
-        if not links:
-            st.warning("Bu tələbənin qəbzi yüklənməyib.")
-        for link in links:
-            n = receipt_no[link]
-            covered = [a for a in apps if a["receipt"] == link]
-            receipt_block(link, n, covered, key=f"{s['fin']}_{n}")
-
     with tab_pw:
         password_block(s)
 
@@ -1120,6 +1184,7 @@ def tutor_groups_mode(roster, tutor):
 
 
 def tutor_fin_mode(roster, tutor):
+    # Yalnız tutorun öz tələbələri (başqasının tələbəsi bu lüğətdə yoxdur)
     by_fin = {
         m["student"]["fin"].upper(): m
         for members in roster.values()
@@ -1138,9 +1203,13 @@ def tutor_fin_mode(roster, tutor):
             st.warning("FIN kodunu daxil edin.")
         elif fin_n not in by_fin:
             st.session_state.pop("t_search_fin", None)
-            st.error("Bu FIN kodlu tələbə sizin siyahınızda tapılmadı.")
+            st.error(
+                "Bu FIN kodu ilə tələbə tapılmadı. "
+                "Yalnız sizin tələbə siyahınızda olan tələbələri axtara bilərsiniz."
+            )
         else:
             st.session_state["t_search_fin"] = fin_n
+            st.session_state.pop("t_app_row", None)
 
     fin = st.session_state.get("t_search_fin")
     if not fin or fin not in by_fin:
