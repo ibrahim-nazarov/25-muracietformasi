@@ -32,11 +32,11 @@ STATUS_CANCELLED = "Müraciətiniz ləğv edildi"
 STATUSES = [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED]
 
 # Tutor tərəfi: yalnız irəli keçid. Cari status və ondan sonrakılar göstərilir.
-# Əvvəlki statuslar siyahıda yoxdur, ləğv edilmiş müraciət dəyişmir.
+# Təsdiqlənmiş müraciət dəyişmir, ləğv edilmiş müraciət də dəyişmir.
 STATUS_FLOW = {
     STATUS_RECEIVED: [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED],
     STATUS_REVIEW: [STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED],
-    STATUS_APPROVED: [STATUS_APPROVED, STATUS_CANCELLED],
+    STATUS_APPROVED: [STATUS_APPROVED],
     STATUS_CANCELLED: [STATUS_CANCELLED],
 }
 
@@ -1001,6 +1001,7 @@ def application_editor(app):
         help="Yazıb Enter basın və ya başqa xanaya keçin.",
     )
 
+    # Yalnız bir seçim varsa (təsdiq və ya ləğv olunub) siyahı bağlı olur
     st.selectbox(
         "Müraciətin statusu",
         options,
@@ -1008,9 +1009,13 @@ def application_editor(app):
         key=f"status_{row}",
         on_change=save_application,
         args=(app,),
+        disabled=len(options) == 1,
         help="Status yalnız irəli dəyişir. Seçdiyiniz kimi dərhal yadda saxlanılır.",
     )
-    st.caption("Dəyişikliklər avtomatik yadda saxlanılır. Geri qaytarmaq mümkün deyil.")
+    if len(options) == 1:
+        st.caption("Bu müraciətin statusu artıq son vəziyyətdədir və dəyişdirilə bilməz.")
+    else:
+        st.caption("Dəyişikliklər avtomatik yadda saxlanılır. Geri qaytarmaq mümkün deyil.")
 
 
 def receipt_panel(link, n, key):
