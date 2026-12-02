@@ -1,7 +1,9 @@
 import base64
+import hashlib
 import hmac
 import mimetypes
 import re
+import secrets
 from datetime import datetime, timedelta
 from html import escape
 from pathlib import Path
@@ -18,6 +20,8 @@ BAKU = ZoneInfo("Asia/Baku")
 MAX_RECEIPT_MB = 10
 MAX_SUBJECTS = 2
 LIVE_REFRESH_SECONDS = 5
+MIN_PASSWORD_LEN = 6
+PBKDF2_ITERATIONS = 200_000
 
 STATUS_RECEIVED = "Müraciətiniz qəbul edildi"
 STATUS_REVIEW = "Müraciətinizə baxılır"
@@ -238,6 +242,25 @@ def check_tutor_login(password):
     return None
 
 
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password, stored):
+    try:
+        algo, iterations, salt_hex, digest_hex = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), bytes.fromhex(salt_hex), int(iterations)
+        )
+        return hmac.compare_digest(digest.hex(), digest_hex)
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
 # ---------- Giriş ----------
 
 def login_page():
@@ -248,16 +271,32 @@ def login_page():
     )
     _, mid, _ = st.columns([1, 1.3, 1])
     with mid:
+        if st.session_state.get("setup_fin"):
+            setup_password_form(st.session_state["setup_fin"])
+            return
+
         tab_student, tab_tutor = st.tabs(["Tələbə", "Tutor"])
 
         with tab_student:
             with st.form("student_login"):
                 fin = st.text_input("FIN kod")
-                password = st.text_input("Parol", type="password", help="Parol FIN kodunuzdur.")
+                password = st.text_input(
+                    "Parol",
+                    type="password",
+                    help="İlk daxilolmada parol FIN kodunuzdur. Sonra öz parolunuzla daxil olun.",
+                )
                 ok = st.form_submit_button("Daxil ol", type="primary")
             if ok:
                 fin_n = fin.strip().upper()
-                if fin_n and password.strip().upper() == fin_n and db.get_student(fin_n):
+                pw = password.strip()
+                student = db.get_student(fin_n) if fin_n else None
+                stored = db.get_password_hash(fin_n) if student else ""
+
+                if student and not stored and pw.upper() == fin_n:
+                    # İlk daxilolma və ya tutor tərəfindən sıfırlanmış parol
+                    st.session_state["setup_fin"] = fin_n
+                    st.rerun()
+                if student and stored and verify_password(pw, stored):
                     st.session_state.update(role="student", fin=fin_n)
                     st.rerun()
                 st.error("FIN kod və ya parol yanlışdır.")
@@ -272,6 +311,61 @@ def login_page():
                     st.session_state.update(role="tutor", tutor_name=name)
                     st.rerun()
                 st.error("Parol yanlışdır.")
+
+
+def setup_password_form(fin):
+    st.markdown(
+        notice_html(
+            "Yeni parol təyin edin",
+            "İlk daxilolmanız üçün FIN kodunuz parol kimi qəbul edildi. Davam etmək üçün yeni parol yaradın.",
+            "open",
+        ),
+        unsafe_allow_html=True,
+    )
+    with st.form("setup_password"):
+        new_pw = st.text_input(
+            "Yeni parol", type="password", help=f"Ən azı {MIN_PASSWORD_LEN} simvol"
+        )
+        confirm = st.text_input("Yeni parolu təsdiq edin", type="password")
+        save = st.form_submit_button("Parolu təsdiq et", type="primary")
+
+    if st.button("Geri qayıt"):
+        st.session_state.pop("setup_fin", None)
+        st.rerun()
+
+    if not save:
+        return
+
+    new_pw, confirm = new_pw.strip(), confirm.strip()
+    problems = []
+    if len(new_pw) < MIN_PASSWORD_LEN:
+        problems.append(f"Parol ən azı {MIN_PASSWORD_LEN} simvol olmalıdır.")
+    if new_pw.upper() == fin:
+        problems.append("Parol FIN kodunuzla eyni ola bilməz.")
+    if new_pw != confirm:
+        problems.append("Parollar eyni deyil.")
+    if problems:
+        for p in problems:
+            st.error(p)
+        return
+
+    # Bu arada parol artıq təyin olunubsa, üzərinə yazılmasın
+    if db.get_password_hash(fin):
+        st.error("Bu hesabın parolu artıq təyin olunub. 'Geri qayıt' düyməsi ilə yenidən daxil olun.")
+        return
+
+    try:
+        db.set_password_hash(fin, hash_password(new_pw))
+    except Exception as e:
+        st.error("Parol saxlanmadı. Səbəb:")
+        st.code(f"{type(e).__name__}: {str(e)[:500]}")
+        return
+
+    st.session_state.pop("setup_fin", None)
+    st.session_state.update(
+        role="student", fin=fin, flash="Parolunuz təyin edildi. Xoş gəlmisiniz!"
+    )
+    st.rerun()
 
 
 # ---------- Geri sayım ----------
@@ -604,6 +698,28 @@ def student_profile_card(student, count):
     )
 
 
+def password_reset_block(student):
+    with st.expander("Tələbənin parolu"):
+        has_pw = bool(db.get_password_hash(student["fin"]))
+        st.caption("Hazırda: " + ("parol təyin edilib" if has_pw else "parol hələ təyin edilməyib"))
+        st.caption(
+            "Sıfırladıqdan sonra tələbə FIN kodu ilə daxil olub yeni parol təyin edəcək. "
+            "Yeni parolu siz görmürsünüz."
+        )
+        if st.button("Parolu sıfırla", key=f"reset_{student['fin']}", disabled=not has_pw):
+            try:
+                db.set_password_hash(student["fin"], "")
+            except Exception as e:
+                st.error("Parol sıfırlanmadı. Səbəb:")
+                st.code(f"{type(e).__name__}: {str(e)[:500]}")
+                return
+            st.session_state["flash"] = (
+                f"{student['name']} üçün parol sıfırlandı. "
+                "Tələbə FIN kodu ilə daxil olub yeni parol təyin etməlidir."
+            )
+            st.rerun()
+
+
 def app_header_html(app, receipt_no=None):
     result_text = esc(app["result"]) or "—"
     receipt_pill = (
@@ -769,6 +885,7 @@ def tutor_page(tutor_name):
     left, right = st.columns([1, 1], gap="large")
     with left:
         student_profile_card(student, len(apps))
+        password_reset_block(student)
         for a in apps:
             score_form(a, receipt_no.get(a["receipt"]))
     with right:
