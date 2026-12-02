@@ -276,15 +276,16 @@ def _upload_receipt(data, name):
     return result["link"]
 
 
-def create_applications(records, receipt_bytes, receipt_name):
-    """Qəbzi bir dəfə yükləyir, hər fənn üçün Sheet-də ayrı sətir yazır."""
+def create_applications(records, receipt_bytes=None, receipt_name=None):
+    """Qəbz varsa bir dəfə yükləyir, hər fənn üçün Sheet-də ayrı sətir yazır.
+    Qəbz verilməyibsə (tutor boş buraxıbsa) qəbz xanası boş qalır."""
     ws = _spreadsheet().worksheet(APPLICATIONS_TAB)
     headers = [h.strip() for h in ws.row_values(1)]
 
     for header in APP_COLS.values():
         _col_index(headers, header)
 
-    link = _upload_receipt(receipt_bytes, receipt_name)
+    link = _upload_receipt(receipt_bytes, receipt_name) if receipt_bytes else ""
 
     rows = []
     for record in records:
