@@ -37,7 +37,7 @@ STUDENT_COLS = {
     "course": "Kurs",
 }
 
-# Tələbə sheet-indəki parol sütunu (hash saxlanır). Keşə daxil edilmir.
+# Tələbə sheet-indəki parol sütunu (hash saxlanır). Giriş üçün keşsiz oxunur.
 PASSWORD_COL = "password_hash"
 
 CURRICULUM_COLS = {
@@ -169,8 +169,21 @@ def get_student(fin):
     return None
 
 
+def list_students():
+    """Bütün tələbələr. has_password yalnız göstərmək üçündür (keşlənmiş).
+    Girişdə həmişə get_password_hash (keşsiz) istifadə olunur."""
+    result = []
+    for r in _read_tab(STUDENTS_TAB):
+        if not r.get(STUDENT_COLS["fin"], ""):
+            continue
+        item = {k: r.get(h, "") for k, h in STUDENT_COLS.items()}
+        item["has_password"] = bool(r.get(PASSWORD_COL, ""))
+        result.append(item)
+    return result
+
+
 def _student_password_row(fin):
-    """Tələbənin parol xanasını keşsiz oxuyur: (sətir nömrəsi, sütun nömrəsi, hash).
+    """Tələbənin parol xanasını keşsiz oxuyur: (sətir nömrəsi, sütun nömrəsi, dəyər).
     Tələbə tapılmasa sətir nömrəsi None olur."""
     ws = _spreadsheet().worksheet(STUDENTS_TAB)
     values = ws.get_all_values()
@@ -200,6 +213,7 @@ def set_password_hash(fin, value):
         "range": rowcol_to_a1(row_no, col_no),
         "values": [[value]],
     }])
+    _read_tab.clear()  # has_password göstəricisi dərhal yenilənsin
 
 
 def list_tutors():
@@ -219,28 +233,6 @@ def list_tutors():
             "row": r["_row"],
         })
     return result
-
-
-def set_tutor_season(row, season):
-    ws = _spreadsheet().worksheet(TUTORS_TAB)
-    headers = [h.strip() for h in ws.row_values(1)]
-    ws.batch_update([{
-        "range": rowcol_to_a1(row, _col_index(headers, TUTOR_COLS["season"])),
-        "values": [[season]],
-    }])
-    _read_tab.clear()
-
-
-def set_tutor_deadline(row, deadline):
-    """deadline=None olarsa xana boşaldılır. Format: dd.mm.yyyy HH:MM"""
-    ws = _spreadsheet().worksheet(TUTORS_TAB)
-    headers = [h.strip() for h in ws.row_values(1)]
-    value = deadline.strftime("%d.%m.%Y %H:%M") if deadline else ""
-    ws.batch_update([{
-        "range": rowcol_to_a1(row, _col_index(headers, TUTOR_COLS["deadline"])),
-        "values": [[value]],
-    }])
-    _read_tab.clear()
 
 
 def list_subjects(specialty_code):
