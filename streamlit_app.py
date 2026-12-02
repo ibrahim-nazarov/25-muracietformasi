@@ -41,6 +41,9 @@ STUDENT_STATUS_CLASS = {
 PROGRESS_STEPS = [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED]
 PROGRESS_LABELS = ["Qəbul", "Baxılır", "Təsdiq"]
 
+# Tutor tərəfi: rəng nişanı (status_kind üzrə)
+KIND_EMOJI = {"ok": "🟢", "wait": "🟡", "bad": "🔴"}
+
 SEASONS = ["Payız", "Yaz"]
 SEASON_NONE = "Seçilməyib"
 
@@ -78,7 +81,10 @@ html, body, .stApp { font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; }
 .pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .pills.left { justify-content: flex-start; margin-top: 8px; }
 .section { font-size: .78rem; text-transform: uppercase; letter-spacing: .1em; font-weight: 800; opacity: .6; margin: 1rem 0 .6rem; }
-.cov-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px dashed rgba(127,127,127,.3); }
+
+/* Açılan müraciət pəncərələri */
+div[data-testid="stExpander"] { border-radius: 16px !important; border: 1px solid rgba(127,127,127,.22) !important; margin-bottom: .6rem; overflow: hidden; }
+div[data-testid="stExpander"] summary p { font-weight: 700; font-size: .97rem; }
 
 /* Statuslar */
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
@@ -169,16 +175,17 @@ def status_badge(status):
 
 
 def counts_html(apps):
+    """Sadə sayğac: '1 təsdiq', '1 gözləmə', '1 ləğv'."""
     counts = {"wait": 0, "ok": 0, "bad": 0}
     for a in apps:
         counts[status_kind(a["status"])] += 1
     parts = []
-    if counts["wait"]:
-        parts.append(f'<span class="pill pill-wait">Gözləyir {counts["wait"]}</span>')
     if counts["ok"]:
-        parts.append(f'<span class="pill pill-ok">Təsdiq {counts["ok"]}</span>')
+        parts.append(f'<span class="pill pill-ok">{counts["ok"]} təsdiq</span>')
+    if counts["wait"]:
+        parts.append(f'<span class="pill pill-wait">{counts["wait"]} gözləmə</span>')
     if counts["bad"]:
-        parts.append(f'<span class="pill pill-bad">Ləğv {counts["bad"]}</span>')
+        parts.append(f'<span class="pill pill-bad">{counts["bad"]} ləğv</span>')
     if not parts:
         return '<span class="pill pill-neutral">Müraciət yoxdur</span>'
     return "".join(parts)
@@ -675,7 +682,6 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         msg = f"{len(chosen)} fən üzrə müraciətiniz qəbul edildi."
 
     st.session_state["flash"] = msg
-    st.session_state.pop("t_app_row", None)  # yeni müraciət avtomatik seçilsin
     st.rerun()
 
 
@@ -758,33 +764,24 @@ def my_applications(fin):
 def open_group(group):
     st.session_state["t_group"] = group
     st.session_state.pop("t_fin", None)
-    st.session_state.pop("t_app_row", None)
 
 
 def open_student(group, fin):
     st.session_state["t_group"] = group
     st.session_state["t_fin"] = fin
-    st.session_state.pop("t_app_row", None)
 
 
 def go_groups():
     st.session_state.pop("t_group", None)
     st.session_state.pop("t_fin", None)
-    st.session_state.pop("t_app_row", None)
 
 
 def go_group():
     st.session_state.pop("t_fin", None)
-    st.session_state.pop("t_app_row", None)
 
 
 def clear_fin_search():
     st.session_state.pop("t_search_fin", None)
-    st.session_state.pop("t_app_row", None)
-
-
-def select_app(row):
-    st.session_state["t_app_row"] = row
 
 
 def build_roster(tutor_name):
@@ -902,32 +899,28 @@ def password_block(student):
             st.rerun()
 
 
-# ---------- Tutor: müraciət detalı (balları + qəbz) ----------
+# ---------- Tutor: müraciət pəncərələri (təsdiq + qəbz yanaşı) ----------
 
-def app_header_html(app, receipt_no=None):
+def status_summary_html(app):
     kind = status_kind(app["status"])
-    result_text = esc(app["result"]) or "—"
-    receipt_pill = (
-        f'<span class="pill pill-receipt">🧾 Qəbz {receipt_no}</span>' if receipt_no else
-        '<span class="pill pill-neutral">Qəbz yoxdur</span>'
-    )
     return (
         f'<div class="card k-{kind}"><div class="head"><div>'
-        f'<div class="card-title">{esc(app["subject"])}</div>'
-        f'<div class="card-meta">{esc(app["semester"])} · {esc(app["credits"])} kredit · {esc(app["date"])}</div>'
-        f'<div class="card-meta">Nəticə: <b>{result_text}</b></div>'
-        f'</div><div class="pills">{status_badge(app["status"])}{receipt_pill}</div>'
-        '</div></div>'
+        '<div class="card-title">Hazırkı vəziyyət</div>'
+        f'<div class="card-meta">Nəticə: <b>{esc(app["result"]) or "—"}</b></div>'
+        f'<div class="card-meta">Qeydiyyat: {esc(app["date"])}</div>'
+        f'</div>{status_badge(app["status"])}</div></div>'
     )
 
 
-def score_form(app, receipt_no=None):
+def score_form(app):
+    """Balları və statusu saxlayır. Təsdiqlə / Ləğv et düymələri statusu bir kliklə dəyişir."""
     row = app["row"]
-    st.markdown(app_header_html(app, receipt_no), unsafe_allow_html=True)
+    st.markdown(status_summary_html(app), unsafe_allow_html=True)
 
     with st.form(f"edit_{row}"):
-        entry_text = st.text_input("Giriş balı", value=app["entry_score"], key=f"entry_{row}")
-        exam_text = st.text_input(
+        c1, c2 = st.columns(2)
+        entry_text = c1.text_input("Giriş balı", value=app["entry_score"], key=f"entry_{row}")
+        exam_text = c2.text_input(
             "İmtahanda topladığı bal", value=app["exam_score"], key=f"exam_{row}"
         )
         status = st.selectbox(
@@ -936,37 +929,54 @@ def score_form(app, receipt_no=None):
             index=STATUSES.index(app["status"]) if app["status"] in STATUSES else 0,
             key=f"status_{row}",
         )
-        saved = st.form_submit_button("Yadda saxla", type="primary")
+        b1, b2, b3 = st.columns(3)
+        save = b1.form_submit_button("Yadda saxla", type="primary", use_container_width=True)
+        approve = b2.form_submit_button("✓ Təsdiqlə", use_container_width=True)
+        cancel = b3.form_submit_button("✕ Ləğv et", use_container_width=True)
 
-    if saved:
-        entry, exam = to_number(entry_text), to_number(exam_text)
-        if (entry_text.strip() and entry is None) or (exam_text.strip() and exam is None):
-            st.error("Balları rəqəm kimi yazın (məsələn 72 və ya 72.5).")
-            return
+    if not (save or approve or cancel):
+        return
 
-        # Nəticə = Giriş balı + İmtahanda topladığı bal
-        result = fmt_number(entry + exam) if entry is not None and exam is not None else ""
+    if approve:
+        new_status = STATUS_APPROVED
+    elif cancel:
+        new_status = STATUS_CANCELLED
+    else:
+        new_status = status
 
+    entry, exam = to_number(entry_text), to_number(exam_text)
+    if (entry_text.strip() and entry is None) or (exam_text.strip() and exam is None):
+        st.error("Balları rəqəm kimi yazın (məsələn 72 və ya 72.5).")
+        return
+
+    # Nəticə = Giriş balı + İmtahanda topladığı bal
+    result = fmt_number(entry + exam) if entry is not None and exam is not None else ""
+
+    try:
         db.update_application(row, {
             "entry_score": fmt_number(entry),
             "exam_score": fmt_number(exam),
             "result": result,
-            "status": status,
+            "status": new_status,
         })
-        st.session_state["flash"] = f"{app['subject']} üzrə məlumat yadda saxlandı. Nəticə: {result or '—'}"
-        st.rerun()
+    except Exception as e:
+        st.error("Dəyişiklik saxlanmadı. Səbəb:")
+        st.code(f"{type(e).__name__}: {str(e)[:500]}")
+        return
+
+    messages = {
+        STATUS_APPROVED: "Müraciət təsdiqləndi.",
+        STATUS_CANCELLED: "Müraciət ləğv edildi.",
+    }
+    st.session_state[f"flash_{row}"] = messages.get(new_status, "Məlumat yadda saxlandı.")
+    st.rerun()
 
 
-def receipt_block(link, n, covered, key):
-    rows = "".join(
-        f'<div class="cov-row"><span>{esc(a["subject"])}</span>{status_badge(a["status"])}</div>'
-        for a in covered
-    )
+def receipt_panel(link, n, key):
+    """Ödəniş qəbzi: önizləmə, yaxınlıq və yükləmə."""
     st.markdown(
-        '<div class="card"><div class="head">'
-        f'<div class="card-title">🧾 Qəbz {n}</div>'
-        f'<span class="pill pill-receipt">{len(covered)} müraciətə aiddir</span>'
-        f'</div>{rows}</div>',
+        f'<div class="pills left" style="justify-content:flex-start;margin:0 0 8px">'
+        f'<span class="pill pill-receipt">🧾 Qəbz {n}</span></div>',
         unsafe_allow_html=True,
     )
 
@@ -989,11 +999,11 @@ def receipt_block(link, n, covered, key):
         b64 = base64.b64encode(data).decode()
         components.html(
             f'<iframe src="data:application/pdf;base64,{b64}#zoom={zoom}" '
-            f'style="width:100%;height:800px;border:none;border-radius:14px;"></iframe>',
-            height=820,
+            f'style="width:100%;height:600px;border:none;border-radius:14px;"></iframe>',
+            height=620,
         )
     elif mime.startswith("image/"):
-        st.image(data, width=int(600 * zoom / 100))
+        st.image(data, width=int(480 * zoom / 100))
 
     ext = mimetypes.guess_extension(mime) or ""
     st.download_button(
@@ -1005,8 +1015,8 @@ def receipt_block(link, n, covered, key):
     )
 
 
-def application_browser(student_fin, apps):
-    """Sol: müraciətlər və qəbz nişanları. Sağ: seçilmiş fənnin balları və qəbzi."""
+def application_panels(student_fin, apps):
+    """Hər fənn yuxarıdan aşağı açılan pəncərədir. Açılanda sol tərəfdə təsdiq, sağ tərəfdə qəbz."""
     if not apps:
         st.info("Bu tələbənin hələ müraciəti yoxdur.")
         return
@@ -1015,55 +1025,36 @@ def application_browser(student_fin, apps):
     links = receipt_links(ordered)
     receipt_no = {link: n for n, link in enumerate(links, start=1)}
 
-    selected = st.session_state.get("t_app_row")
-    if selected not in {a["row"] for a in ordered}:
-        selected = ordered[0]["row"]
-        st.session_state["t_app_row"] = selected
-    current = next(a for a in ordered if a["row"] == selected)
+    st.markdown('<div class="section">Müraciətlər · fənnə klik edib açın</div>', unsafe_allow_html=True)
 
-    left, right = st.columns([2, 3], gap="large")
+    for i, a in enumerate(ordered):
+        label = (
+            f'{KIND_EMOJI[status_kind(a["status"])]}  {a["subject"]} · '
+            f'{a["semester"]} · {a["credits"]} kredit'
+        )
+        with st.expander(label, expanded=(i == 0)):
+            flash = st.session_state.pop(f"flash_{a['row']}", None)
+            if flash:
+                st.success(flash)
 
-    with left:
-        st.markdown('<div class="section">Müraciətlər</div>', unsafe_allow_html=True)
-        for a in ordered:
-            is_sel = a["row"] == selected
-            n = receipt_no.get(a["receipt"])
-            receipt_tag = (
-                f'<span class="pill pill-receipt">🧾 Qəbz {n}</span>'
-                if n
-                else '<span class="pill pill-neutral">Qəbz yoxdur</span>'
-            )
-            with st.container(border=True):
-                st.markdown(
-                    f'<div class="card-title">{esc(a["subject"])}</div>'
-                    f'<div class="card-meta">{esc(a["semester"])} · {esc(a["credits"])} kredit</div>'
-                    f'<div class="card-meta">{esc(a["date"])}</div>'
-                    f'<div class="pills left">{status_badge(a["status"])}{receipt_tag}</div>',
-                    unsafe_allow_html=True,
-                )
-                st.button(
-                    "● Seçilib" if is_sel else "Bax",
-                    key=f"app_{a['row']}",
-                    on_click=select_app,
-                    args=(a["row"],),
-                    type="primary" if is_sel else "secondary",
-                    use_container_width=True,
-                )
-
-    with right:
-        score_form(current, receipt_no.get(current["receipt"]))
-        link = current["receipt"]
-        if link:
-            covered = [a for a in ordered if a["receipt"] == link]
-            receipt_block(link, receipt_no[link], covered, key=f"{student_fin}_{receipt_no[link]}")
-        else:
-            st.warning("Tutor tərəfindən qəbz yüklənmədi.")
+            left, right = st.columns([1, 1], gap="large")
+            with left:
+                score_form(a)
+            with right:
+                if a["receipt"]:
+                    receipt_panel(
+                        a["receipt"],
+                        receipt_no[a["receipt"]],
+                        key=f"{student_fin}_{a['row']}",
+                    )
+                else:
+                    st.warning("Tutor tərəfindən qəbz yüklənmədi.")
 
 
 # ---------- Tutor: tələbə paneli ----------
 
 def student_detail(member, tutor, back_label=None, back_cb=None):
-    """Tələbənin tam paneli: müraciətlər (qəbzlə birlikdə), yeni müraciət, parol."""
+    """Tələbənin tam paneli: müraciətlər (təsdiq + qəbz), yeni müraciət, parol."""
     s = member["student"]
     apps = member["apps"]
 
@@ -1083,7 +1074,7 @@ def student_detail(member, tutor, back_label=None, back_cb=None):
     tab_apps, tab_new, tab_pw = st.tabs(["Müraciətlər", "Yeni müraciət", "Parol"])
 
     with tab_apps:
-        application_browser(s["fin"], apps)
+        application_panels(s["fin"], apps)
     with tab_new:
         tutor_apply_form(s, tutor)
     with tab_pw:
@@ -1091,19 +1082,14 @@ def student_detail(member, tutor, back_label=None, back_cb=None):
 
 
 def applicant_row(group, m):
-    """Qrupda yalnız müraciət edən tələbə: adı, FIN və müraciət etdiyi fənlər."""
+    """Qrupda yalnız müraciət edən tələbə: adı, FIN və sadə sayğac."""
     s = m["student"]
-    apps = sorted(m["apps"], key=lambda a: a["row"], reverse=True)
-    chips = "".join(
-        f'<span class="pill pill-{status_kind(a["status"])}">{esc(a["subject"])}</span>'
-        for a in apps
-    )
     with st.container(border=True):
         c1, c2 = st.columns([5, 1])
         c1.markdown(
             f'<div class="card-title">{esc(s["name"])}</div>'
             f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])} · Kurs {esc(s["course"])}</div>'
-            f'<div class="pills left">{chips}</div>',
+            f'<div class="pills left">{counts_html(m["apps"])}</div>',
             unsafe_allow_html=True,
         )
         c2.button(
@@ -1228,7 +1214,6 @@ def tutor_fin_mode(roster, tutor):
             )
         else:
             st.session_state["t_search_fin"] = fin_n
-            st.session_state.pop("t_app_row", None)
 
     fin = st.session_state.get("t_search_fin")
     if not fin or fin not in by_fin:
