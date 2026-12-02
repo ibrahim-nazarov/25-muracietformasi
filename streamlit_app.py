@@ -146,7 +146,7 @@ def fmt_dt(dt):
 
 
 def natural_key(text):
-    """'128' 'in 1000-dən əvvəl gəlməsi üçün rəqəmləri ədəd kimi sıralayır."""
+    """'128' kodu '1000'-dən əvvəl gəlsin deyə rəqəmləri ədəd kimi sıralayır."""
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", str(text))]
 
 
@@ -509,63 +509,10 @@ def deadline_panel(tutor_name):
         st.markdown(countdown_html(deadline, now), unsafe_allow_html=True)
 
 
-# ---------- Tələbə ----------
+# ---------- Müraciət formu (tələbə və tutor üçün ortaq) ----------
 
-def student_page(fin):
-    student = db.get_student(fin)
-    if student is None:
-        st.error("Tələbə məlumatı tapılmadı.")
-        return
-
-    tutor = find_tutor(student["tutor"])
-    st.session_state["deadline_open"] = is_deadline_open(tutor)
-
-    topbar(
-        "Tələbə paneli",
-        f"Salam, {student['name']}",
-        f"{student['specialty']} · Kurs: {student['course']} · Qrup: {student['group']}",
-    )
-
-    deadline_panel(student["tutor"])
-
-    flash = st.session_state.pop("flash", None)
-    if flash:
-        st.success(flash)
-
-    tab_new, tab_mine = st.tabs(["Yeni müraciət", "Müraciətlərim"])
-    with tab_new:
-        apply_form(student, tutor)
-    with tab_mine:
-        my_applications(fin)
-
-
-def apply_form(student, tutor):
-    season = tutor["season"] if tutor else ""
-    deadline = tutor["deadline"] if tutor else None
-
-    if deadline is None:
-        st.info("Tutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil.")
-        return
-    if datetime.now(BAKU) >= deadline:
-        st.info("Müraciət tarixi bitmişdir.")
-        return
-    if season_key(season) == "":
-        st.info("Tutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil.")
-        return
-
-    active = [
-        a for a in db.list_applications(fin=student["fin"])
-        if a["status"] != STATUS_CANCELLED
-    ]
-    remaining = MAX_SUBJECTS - len(active)
-
-    if remaining <= 0:
-        st.info(
-            f"Siz artıq {MAX_SUBJECTS} fənnə müraciət etmisiniz. "
-            "Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir."
-        )
-        return
-
+def subject_options(student, season, active):
+    """Açıq semestrin, tələbənin ixtisasının və hələ götürülməmiş fənlərin siyahısı."""
     taken = {(a["subject"], a["semester"]) for a in active}
     by_key = {}
     for s in db.list_subjects(student["specialty_code"]):
@@ -574,7 +521,24 @@ def apply_form(student, tutor):
         if (s["subject"], s["semester"]) in taken:
             continue
         by_key[f"{s['subject']}||{s['semester']}"] = s
+    return by_key
 
+
+def application_form(student, season, form_key, deadline, enforce_deadline, by_tutor):
+    active = [
+        a for a in db.list_applications(fin=student["fin"])
+        if a["status"] != STATUS_CANCELLED
+    ]
+    remaining = MAX_SUBJECTS - len(active)
+
+    if remaining <= 0:
+        st.info(
+            f"Aktiv müraciətlərin limiti ({MAX_SUBJECTS} fən) dolub. "
+            "Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir."
+        )
+        return
+
+    by_key = subject_options(student, season, active)
     if not by_key:
         st.info(f"Bu ixtisas üçün {season_label(season)} semestrində müraciət edilə biləcək fənn yoxdur.")
         return
@@ -585,21 +549,26 @@ def apply_form(student, tutor):
         s = by_key[k]
         return f"{s['subject']} · {s['semester']} · {s['credits']} kredit"
 
+    if by_tutor:
+        tail = '<span class="pill pill-neutral">Tutor tərəfindən</span>'
+    else:
+        tail = f'<span class="pill pill-review">Bitmə: {esc(fmt_dt(deadline))}</span>'
+
     st.markdown(
         f'<span class="pill pill-receipt">Açıq semestr: {esc(season_label(season))}</span> '
-        f'<span class="pill pill-received">Qalan hüquq: {remaining} fən</span> '
-        f'<span class="pill pill-review">Bitmə: {esc(fmt_dt(deadline))}</span>',
+        f'<span class="pill pill-received">Qalan hüquq: {remaining} fən</span> {tail}',
         unsafe_allow_html=True,
     )
-    st.caption("Ən azı 1 fənn seçməlisiniz. İkinci fənn istəyə bağlıdır.")
+    st.caption("Ən azı 1 fənn seçilməlidir. İkinci fənn istəyə bağlıdır.")
 
-    with st.form("apply_form"):
+    with st.form(form_key):
         first = st.selectbox(
             "1-ci fənn (məcburi)",
             options=keys,
             index=None,
             format_func=label,
             placeholder="Fənn seçin",
+            key=f"{form_key}_first",
         )
         second = None
         if remaining >= 2:
@@ -609,11 +578,13 @@ def apply_form(student, tutor):
                 index=None,
                 format_func=label,
                 placeholder="Yalnız bir fənn istəyirsinizsə boş buraxın",
+                key=f"{form_key}_second",
             )
         receipt = st.file_uploader(
             "Ödənişin qəbzi (PDF, JPG və ya PNG)",
             type=["pdf", "jpg", "jpeg", "png"],
             help="Seçdiyiniz bütün fənnlər üçün bir qəbz yükləyin.",
+            key=f"{form_key}_receipt",
         )
         submitted = st.form_submit_button("Müraciət et", type="primary")
 
@@ -624,7 +595,7 @@ def apply_form(student, tutor):
     now = datetime.now(BAKU)
 
     problems = []
-    if now >= deadline:
+    if enforce_deadline and deadline and now >= deadline:
         problems.append("Müraciət tarixi bitmişdir.")
     if first is None:
         problems.append("1-ci fənni seçin.")
@@ -682,8 +653,59 @@ def apply_form(student, tutor):
         st.code(f"{type(e).__name__}: {str(e)[:800]}")
         return
 
-    st.session_state["flash"] = f"{len(chosen)} fən üzrə müraciətiniz qəbul edildi."
+    if by_tutor:
+        msg = f"{student['name']} üçün {len(chosen)} fən üzrə müraciət yaradıldı."
+    else:
+        msg = f"{len(chosen)} fən üzrə müraciətiniz qəbul edildi."
+    st.session_state["flash"] = msg
     st.rerun()
+
+
+# ---------- Tələbə ----------
+
+def student_page(fin):
+    student = db.get_student(fin)
+    if student is None:
+        st.error("Tələbə məlumatı tapılmadı.")
+        return
+
+    tutor = find_tutor(student["tutor"])
+    st.session_state["deadline_open"] = is_deadline_open(tutor)
+
+    topbar(
+        "Tələbə paneli",
+        f"Salam, {student['name']}",
+        f"{student['specialty']} · Kurs: {student['course']} · Qrup: {student['group']}",
+    )
+
+    deadline_panel(student["tutor"])
+
+    flash = st.session_state.pop("flash", None)
+    if flash:
+        st.success(flash)
+
+    tab_new, tab_mine = st.tabs(["Yeni müraciət", "Müraciətlərim"])
+    with tab_new:
+        apply_form(student, tutor)
+    with tab_mine:
+        my_applications(fin)
+
+
+def apply_form(student, tutor):
+    season = tutor["season"] if tutor else ""
+    deadline = tutor["deadline"] if tutor else None
+
+    if deadline is None:
+        st.info("Tutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil.")
+        return
+    if datetime.now(BAKU) >= deadline:
+        st.info("Müraciət tarixi bitmişdir.")
+        return
+    if season_key(season) == "":
+        st.info("Tutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil.")
+        return
+
+    application_form(student, season, "apply_form", deadline, True, False)
 
 
 def student_app_card(a):
@@ -713,7 +735,7 @@ def my_applications(fin):
         st.markdown(student_app_card(a), unsafe_allow_html=True)
 
 
-# ---------- Tutor ----------
+# ---------- Tutor: köməkçilər ----------
 
 def open_group(group):
     st.session_state["t_group"] = group
@@ -723,7 +745,6 @@ def open_group(group):
 def open_student(group, fin):
     st.session_state["t_group"] = group
     st.session_state["t_fin"] = fin
-    st.session_state["t_search"] = ""
 
 
 def go_groups():
@@ -733,6 +754,10 @@ def go_groups():
 
 def go_group():
     st.session_state.pop("t_fin", None)
+
+
+def clear_fin_search():
+    st.session_state.pop("t_search_fin", None)
 
 
 def build_roster(tutor_name):
@@ -790,145 +815,24 @@ def tutor_info_cards(tutor):
     )
 
 
-def tutor_search(roster):
-    st.text_input(
-        "Tələbə axtarışı (FIN kod və ya ad)",
-        key="t_search",
-        placeholder="FIN kod və ya ad yazın",
-    )
-    q = (st.session_state.get("t_search") or "").strip().lower()
-    if not q:
+def tutor_apply_form(student, tutor):
+    """Tutor tələbə adından müraciət yaradır."""
+    season = tutor["season"]
+    if season_key(season) == "":
+        st.info("Açıq semestr təyin edilməyib. Tutorlar cədvəlində 'Semestr' xanasını doldurun.")
         return
-
-    matches = [
-        (g, m) for g, members in roster.items() for m in members
-        if q in m["student"]["fin"].lower() or q in m["student"]["name"].lower()
-    ]
-    if not matches:
-        st.caption("Axtarışa uyğun tələbə tapılmadı.")
-        return
-
-    with st.container(border=True):
-        for g, m in matches[:15]:
-            s = m["student"]
-            c1, c2 = st.columns([5, 1])
-            c1.markdown(
-                f'<div class="card-title">{esc(s["name"])}</div>'
-                f'<div class="card-meta">FIN: {esc(s["fin"])} · Qrup {esc(g)}</div>',
-                unsafe_allow_html=True,
-            )
-            c2.button(
-                "Aç",
-                key=f"srch_{s['fin']}",
-                on_click=open_student,
-                args=(g, s["fin"]),
-                use_container_width=True,
-            )
-
-
-def groups_overview(roster):
-    st.markdown('<div class="section">Qruplar</div>', unsafe_allow_html=True)
-    groups = sorted(roster, key=natural_key)
-    for i in range(0, len(groups), 3):
-        cols = st.columns(3)
-        for col, g in zip(cols, groups[i:i + 3]):
-            members = roster[g]
-            applied = sum(1 for m in members if m["apps"])
-            apps = [a for m in members for a in m["apps"]]
-            title = g if g == UNGROUPED else f"Qrup {g}"
-            with col:
-                with st.container(border=True):
-                    st.markdown(
-                        f'<div class="gtitle">{esc(title)}</div>'
-                        f'<div class="gsub">{len(members)} tələbə · <b>{applied}</b> nəfər müraciət edib</div>'
-                        f'<div class="pills left">{counts_html(apps)}</div>',
-                        unsafe_allow_html=True,
-                    )
-                    st.button(
-                        "Qrupu aç",
-                        key=f"grp_{g}",
-                        on_click=open_group,
-                        args=(g,),
-                        use_container_width=True,
-                    )
-
-
-def group_view(group, members):
-    applied = sum(1 for m in members if m["apps"])
-    title = group if group == UNGROUPED else f"Qrup {group}"
-
-    st.button("← Qruplara qayıt", on_click=go_groups)
-    st.markdown(
-        f'<div class="section">{esc(title)} · {len(members)} tələbə · {applied} müraciət</div>',
-        unsafe_allow_html=True,
+    st.caption(
+        f"{student['name']} üçün müraciət yaradırsınız. "
+        "Fənlər açıq semestrə və tələbənin ixtisasına görə göstərilir."
     )
-
-    # Müraciət edənlər əvvəldə, sonra ad üzrə
-    ordered = sorted(members, key=lambda m: (not m["apps"], m["student"]["name"].lower()))
-    for m in ordered:
-        s = m["student"]
-        with st.container(border=True):
-            c1, c2 = st.columns([5, 1])
-            c1.markdown(
-                f'<div class="card-title">{esc(s["name"])}</div>'
-                f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])} · Kurs {esc(s["course"])}</div>'
-                f'<div class="pills left">{counts_html(m["apps"])}</div>',
-                unsafe_allow_html=True,
-            )
-            c2.button(
-                "Aç",
-                key=f"open_{s['fin']}",
-                on_click=open_student,
-                args=(group, s["fin"]),
-                use_container_width=True,
-            )
-
-
-def student_detail(group, member):
-    s = member["student"]
-    apps = member["apps"]
-
-    st.button("← Qrupa qayıt", on_click=go_group)
-
-    st.markdown(
-        '<div class="card"><div class="head"><div>'
-        f'<div class="card-title">{esc(s["name"])}</div>'
-        f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])}</div>'
-        f'<div class="card-meta">Kurs: {esc(s["course"])} · Qrup: {esc(s["group"])} · '
-        f'{esc(s["payment_form"])} · {esc(s["language"])}</div>'
-        f'</div><div class="pills">{counts_html(apps)}</div></div></div>',
-        unsafe_allow_html=True,
+    application_form(
+        student,
+        season,
+        f"tutor_apply_{student['fin']}",
+        tutor["deadline"],
+        False,
+        True,
     )
-
-    # Eyni qəbz linki olan müraciətlər eyni nömrəni alır
-    links = []
-    for a in apps:
-        if a["receipt"] and a["receipt"] not in links:
-            links.append(a["receipt"])
-    receipt_no = {link: n for n, link in enumerate(links, start=1)}
-
-    tab_apps, tab_receipts, tab_pw = st.tabs([
-        "Müraciətlər",
-        f"Ödəniş qəbzləri ({len(links)})",
-        "Parol",
-    ])
-
-    with tab_apps:
-        if not apps:
-            st.info("Bu tələbənin hələ müraciəti yoxdur.")
-        for a in apps:
-            score_form(a, receipt_no.get(a["receipt"]))
-
-    with tab_receipts:
-        if not links:
-            st.warning("Bu tələbənin qəbzi yüklənməyib.")
-        for link in links:
-            n = receipt_no[link]
-            covered = [a for a in apps if a["receipt"] == link]
-            receipt_block(link, n, covered, key=f"{s['fin']}_{n}")
-
-    with tab_pw:
-        password_block(s)
 
 
 def password_block(student):
@@ -1069,16 +973,200 @@ def receipt_block(link, n, covered, key):
     )
 
 
+def student_detail(member, tutor, back_label=None, back_cb=None):
+    """Tələbənin tam paneli: müraciətlər, yeni müraciət, qəbzlər, parol."""
+    s = member["student"]
+    apps = member["apps"]
+
+    if back_label:
+        st.button(back_label, on_click=back_cb)
+
+    st.markdown(
+        '<div class="card"><div class="head"><div>'
+        f'<div class="card-title">{esc(s["name"])}</div>'
+        f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])}</div>'
+        f'<div class="card-meta">Kurs: {esc(s["course"])} · Qrup: {esc(s["group"])} · '
+        f'{esc(s["payment_form"])} · {esc(s["language"])}</div>'
+        f'</div><div class="pills">{counts_html(apps)}</div></div></div>',
+        unsafe_allow_html=True,
+    )
+
+    # Eyni qəbz linki olan müraciətlər eyni nömrəni alır
+    links = []
+    for a in apps:
+        if a["receipt"] and a["receipt"] not in links:
+            links.append(a["receipt"])
+    receipt_no = {link: n for n, link in enumerate(links, start=1)}
+
+    tab_apps, tab_new, tab_receipts, tab_pw = st.tabs([
+        "Müraciətlər",
+        "Yeni müraciət",
+        f"Ödəniş qəbzləri ({len(links)})",
+        "Parol",
+    ])
+
+    with tab_apps:
+        if not apps:
+            st.info("Bu tələbənin hələ müraciəti yoxdur.")
+        for a in apps:
+            score_form(a, receipt_no.get(a["receipt"]))
+
+    with tab_new:
+        tutor_apply_form(s, tutor)
+
+    with tab_receipts:
+        if not links:
+            st.warning("Bu tələbənin qəbzi yüklənməyib.")
+        for link in links:
+            n = receipt_no[link]
+            covered = [a for a in apps if a["receipt"] == link]
+            receipt_block(link, n, covered, key=f"{s['fin']}_{n}")
+
+    with tab_pw:
+        password_block(s)
+
+
+def group_view(group, members):
+    applied = sum(1 for m in members if m["apps"])
+    title = group if group == UNGROUPED else f"Qrup {group}"
+
+    st.button("← Qruplara qayıt", on_click=go_groups)
+    st.markdown(
+        f'<div class="section">{esc(title)} · {len(members)} tələbə · {applied} müraciət edən</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Müraciət edənlər əvvəldə, sonra ad üzrə
+    ordered = sorted(members, key=lambda m: (not m["apps"], m["student"]["name"].lower()))
+    for m in ordered:
+        s = m["student"]
+        with st.container(border=True):
+            c1, c2 = st.columns([5, 1])
+            c1.markdown(
+                f'<div class="card-title">{esc(s["name"])}</div>'
+                f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])} · Kurs {esc(s["course"])}</div>'
+                f'<div class="pills left">{counts_html(m["apps"])}</div>',
+                unsafe_allow_html=True,
+            )
+            c2.button(
+                "Aç",
+                key=f"open_{s['fin']}",
+                on_click=open_student,
+                args=(group, s["fin"]),
+                use_container_width=True,
+            )
+
+
+def groups_overview(groups_map):
+    st.markdown('<div class="section">Müraciət edən tələbələrin qrupları</div>', unsafe_allow_html=True)
+    groups = sorted(groups_map, key=natural_key)
+    for i in range(0, len(groups), 3):
+        cols = st.columns(3)
+        for col, g in zip(cols, groups[i:i + 3]):
+            members = groups_map[g]
+            applied = sum(1 for m in members if m["apps"])
+            apps = [a for m in members for a in m["apps"]]
+            title = g if g == UNGROUPED else f"Qrup {g}"
+            with col:
+                with st.container(border=True):
+                    st.markdown(
+                        f'<div class="gtitle">{esc(title)}</div>'
+                        f'<div class="gsub">{len(members)} tələbə · <b>{applied}</b> nəfər müraciət edib</div>'
+                        f'<div class="pills left">{counts_html(apps)}</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.button(
+                        "Qrupu aç",
+                        key=f"grp_{g}",
+                        on_click=open_group,
+                        args=(g,),
+                        use_container_width=True,
+                    )
+
+
+def tutor_groups_mode(roster, tutor):
+    # Yalnız ən azı bir müraciəti olan qruplar görünür
+    visible = {g: ms for g, ms in roster.items() if any(m["apps"] for m in ms)}
+    if not visible:
+        st.info(
+            "Hələ müraciət edən tələbə yoxdur. "
+            "Tələbəni 'FIN ilə axtarış' bölməsindən tapıb müraciət yarada bilərsiniz."
+        )
+        return
+
+    group = st.session_state.get("t_group")
+    fin = st.session_state.get("t_fin")
+    if group not in visible:
+        st.session_state.pop("t_group", None)
+        st.session_state.pop("t_fin", None)
+        group, fin = None, None
+
+    if group is None:
+        groups_overview(visible)
+        return
+
+    members = visible[group]
+    if fin:
+        member = next(
+            (m for m in members if m["student"]["fin"].upper() == fin.upper()),
+            None,
+        )
+        if member:
+            student_detail(member, tutor, back_label="← Qrupa qayıt", back_cb=go_group)
+            return
+        st.session_state.pop("t_fin", None)
+
+    group_view(group, members)
+
+
+def tutor_fin_mode(roster, tutor):
+    by_fin = {
+        m["student"]["fin"].upper(): m
+        for members in roster.values()
+        for m in members
+    }
+
+    st.markdown('<div class="section">FIN ilə tələbə axtarışı</div>', unsafe_allow_html=True)
+    with st.form("t_fin_search"):
+        fin_in = st.text_input("Tələbənin FIN kodu", placeholder="FIN kodunu daxil edin")
+        searched = st.form_submit_button("Axtar", type="primary")
+
+    if searched:
+        fin_n = fin_in.strip().upper()
+        if not fin_n:
+            st.session_state.pop("t_search_fin", None)
+            st.warning("FIN kodunu daxil edin.")
+        elif fin_n not in by_fin:
+            st.session_state.pop("t_search_fin", None)
+            st.error("Bu FIN kodlu tələbə sizin siyahınızda tapılmadı.")
+        else:
+            st.session_state["t_search_fin"] = fin_n
+
+    fin = st.session_state.get("t_search_fin")
+    if not fin or fin not in by_fin:
+        st.session_state.pop("t_search_fin", None)
+        st.caption(
+            "Tələbənin FIN kodunu yazaraq məlumatlarına baxa, "
+            "ona müraciət yarada və ya parolunu sıfırlaya bilərsiniz."
+        )
+        return
+
+    student_detail(by_fin[fin], tutor, back_label="✕ Axtarışı bağla", back_cb=clear_fin_search)
+
+
 def tutor_page(tutor_name):
     tutor = find_tutor(tutor_name)
+    if tutor is None:
+        st.error("Tutor məlumatı tapılmadı. Tutorlar cədvəlini yoxlayın.")
+        return
+
     topbar("Tutor paneli", tutor_name, "Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri")
 
     flash = st.session_state.pop("flash", None)
     if flash:
         st.success(flash)
 
-    if tutor:
-        tutor_info_cards(tutor)
+    tutor_info_cards(tutor)
 
     roster = build_roster(tutor_name)
     members = [m for ms in roster.values() for m in ms]
@@ -1094,29 +1182,18 @@ def tutor_page(tutor_name):
         (sum(1 for a in all_apps if a["status"] == STATUS_APPROVED), "Təsdiqlənmiş"),
     ])
 
-    tutor_search(roster)
+    mode = st.radio(
+        "Görünüş",
+        ["Qruplar", "FIN ilə axtarış"],
+        horizontal=True,
+        key="t_mode",
+        label_visibility="collapsed",
+    )
 
-    group = st.session_state.get("t_group")
-    fin = st.session_state.get("t_fin")
-    if group not in roster:
-        st.session_state.pop("t_group", None)
-        st.session_state.pop("t_fin", None)
-        group, fin = None, None
-
-    if group and fin:
-        member = next(
-            (m for m in roster[group] if m["student"]["fin"].upper() == fin.upper()),
-            None,
-        )
-        if member:
-            student_detail(group, member)
-            return
-        st.session_state.pop("t_fin", None)
-
-    if group:
-        group_view(group, roster[group])
+    if mode == "Qruplar":
+        tutor_groups_mode(roster, tutor)
     else:
-        groups_overview(roster)
+        tutor_fin_mode(roster, tutor)
 
 
 # ---------- Əsas axın ----------
