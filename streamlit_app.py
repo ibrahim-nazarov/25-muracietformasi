@@ -31,6 +31,15 @@ STATUS_APPROVED = "Müraciətiniz təsdiq edildi"
 STATUS_CANCELLED = "Müraciətiniz ləğv edildi"
 STATUSES = [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED]
 
+# Tutor tərəfi: yalnız irəli keçid. Cari status və ondan sonrakılar göstərilir.
+# Əvvəlki statuslar siyahıda yoxdur, ləğv edilmiş müraciət dəyişmir.
+STATUS_FLOW = {
+    STATUS_RECEIVED: [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED],
+    STATUS_REVIEW: [STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED],
+    STATUS_APPROVED: [STATUS_APPROVED, STATUS_CANCELLED],
+    STATUS_CANCELLED: [STATUS_CANCELLED],
+}
+
 # Tələbə tərəfi (izləmə xətti dəyişməyib)
 STUDENT_STATUS_CLASS = {
     STATUS_RECEIVED: "pill-received",
@@ -161,6 +170,11 @@ def status_kind(status):
     if status == STATUS_CANCELLED:
         return "bad"
     return "wait"
+
+
+def allowed_statuses(current):
+    """Cari statusdan sonra seçilə bilən statuslar. Əvvəlki statuslar daxil deyil."""
+    return STATUS_FLOW.get(current, STATUS_FLOW[STATUS_RECEIVED])
 
 
 def status_pill(status):
@@ -899,7 +913,7 @@ def password_block(student):
             st.rerun()
 
 
-# ---------- Tutor: müraciət pəncərələri (təsdiq + qəbz yanaşı) ----------
+# ---------- Tutor: müraciət pəncərələri (avtomatik yadda saxlama) ----------
 
 def status_summary_html(app):
     kind = status_kind(app["status"])
@@ -912,64 +926,91 @@ def status_summary_html(app):
     )
 
 
-def score_form(app):
-    """Balları və statusu saxlayır. Təsdiqlə / Ləğv et düymələri statusu bir kliklə dəyişir."""
+def save_application(app):
+    """Hər dəyişiklikdə (status seçimi, bal yazıb Enter) avtomatik yadda saxlayır."""
     row = app["row"]
-    st.markdown(status_summary_html(app), unsafe_allow_html=True)
-
-    with st.form(f"edit_{row}"):
-        c1, c2 = st.columns(2)
-        entry_text = c1.text_input("Giriş balı", value=app["entry_score"], key=f"entry_{row}")
-        exam_text = c2.text_input(
-            "İmtahanda topladığı bal", value=app["exam_score"], key=f"exam_{row}"
-        )
-        status = st.selectbox(
-            "Müraciətin statusu",
-            STATUSES,
-            index=STATUSES.index(app["status"]) if app["status"] in STATUSES else 0,
-            key=f"status_{row}",
-        )
-        b1, b2, b3 = st.columns(3)
-        save = b1.form_submit_button("Yadda saxla", type="primary", use_container_width=True)
-        approve = b2.form_submit_button("✓ Təsdiqlə", use_container_width=True)
-        cancel = b3.form_submit_button("✕ Ləğv et", use_container_width=True)
-
-    if not (save or approve or cancel):
-        return
-
-    if approve:
-        new_status = STATUS_APPROVED
-    elif cancel:
-        new_status = STATUS_CANCELLED
-    else:
-        new_status = status
+    entry_text = st.session_state.get(f"entry_{row}", "") or ""
+    exam_text = st.session_state.get(f"exam_{row}", "") or ""
+    new_status = st.session_state.get(f"status_{row}", app["status"])
 
     entry, exam = to_number(entry_text), to_number(exam_text)
     if (entry_text.strip() and entry is None) or (exam_text.strip() and exam is None):
-        st.error("Balları rəqəm kimi yazın (məsələn 72 və ya 72.5).")
+        st.session_state[f"err_{row}"] = "Balları rəqəm kimi yazın (məsələn 72 və ya 72.5)."
+        return
+
+    # Geri qayıtmaq və ya icazəsiz keçid olmasın
+    if new_status not in allowed_statuses(app["status"]):
+        st.session_state[f"err_{row}"] = "Bu statusa keçid mümkün deyil."
         return
 
     # Nəticə = Giriş balı + İmtahanda topladığı bal
     result = fmt_number(entry + exam) if entry is not None and exam is not None else ""
-
-    try:
-        db.update_application(row, {
-            "entry_score": fmt_number(entry),
-            "exam_score": fmt_number(exam),
-            "result": result,
-            "status": new_status,
-        })
-    except Exception as e:
-        st.error("Dəyişiklik saxlanmadı. Səbəb:")
-        st.code(f"{type(e).__name__}: {str(e)[:500]}")
+    desired = {
+        "entry_score": fmt_number(entry),
+        "exam_score": fmt_number(exam),
+        "result": result,
+        "status": new_status,
+    }
+    # Yalnız dəyişən xanalar yazılır
+    updates = {k: v for k, v in desired.items() if str(v) != str(app.get(k, ""))}
+    if not updates:
         return
 
-    messages = {
-        STATUS_APPROVED: "Müraciət təsdiqləndi.",
-        STATUS_CANCELLED: "Müraciət ləğv edildi.",
-    }
-    st.session_state[f"flash_{row}"] = messages.get(new_status, "Məlumat yadda saxlandı.")
-    st.rerun()
+    try:
+        db.update_application(row, updates)
+    except Exception as e:
+        st.session_state[f"err_{row}"] = f"Saxlanmadı. Səbəb: {type(e).__name__}: {str(e)[:300]}"
+        return
+
+    if "status" in updates:
+        st.session_state[f"flash_{row}"] = f"Status yeniləndi: {new_status}"
+    else:
+        st.session_state[f"flash_{row}"] = "Ballar yadda saxlanıldı."
+
+
+def application_editor(app):
+    """Balları və statusu göstərir. Yadda saxla düyməsi yoxdur, dəyişiklik dərhal yazılır."""
+    row = app["row"]
+    current = app["status"] if app["status"] in STATUSES else STATUS_RECEIVED
+    options = allowed_statuses(current)
+
+    err = st.session_state.pop(f"err_{row}", None)
+    if err:
+        st.error(err)
+    flash = st.session_state.pop(f"flash_{row}", None)
+    if flash:
+        st.success(flash)
+
+    st.markdown(status_summary_html(app), unsafe_allow_html=True)
+
+    c1, c2 = st.columns(2)
+    c1.text_input(
+        "Giriş balı",
+        value=app["entry_score"],
+        key=f"entry_{row}",
+        on_change=save_application,
+        args=(app,),
+        help="Yazıb Enter basın və ya başqa xanaya keçin.",
+    )
+    c2.text_input(
+        "İmtahanda topladığı bal",
+        value=app["exam_score"],
+        key=f"exam_{row}",
+        on_change=save_application,
+        args=(app,),
+        help="Yazıb Enter basın və ya başqa xanaya keçin.",
+    )
+
+    st.selectbox(
+        "Müraciətin statusu",
+        options,
+        index=options.index(current),
+        key=f"status_{row}",
+        on_change=save_application,
+        args=(app,),
+        help="Status yalnız irəli dəyişir. Seçdiyiniz kimi dərhal yadda saxlanılır.",
+    )
+    st.caption("Dəyişikliklər avtomatik yadda saxlanılır. Geri qaytarmaq mümkün deyil.")
 
 
 def receipt_panel(link, n, key):
@@ -1016,7 +1057,7 @@ def receipt_panel(link, n, key):
 
 
 def application_panels(student_fin, apps):
-    """Hər fənn yuxarıdan aşağı açılan pəncərədir. Açılanda sol tərəfdə təsdiq, sağ tərəfdə qəbz."""
+    """Hər fənn yuxarıdan aşağı açılan pəncərədir. Sol: balları və status, sağ: qəbz."""
     if not apps:
         st.info("Bu tələbənin hələ müraciəti yoxdur.")
         return
@@ -1033,13 +1074,9 @@ def application_panels(student_fin, apps):
             f'{a["semester"]} · {a["credits"]} kredit'
         )
         with st.expander(label, expanded=(i == 0)):
-            flash = st.session_state.pop(f"flash_{a['row']}", None)
-            if flash:
-                st.success(flash)
-
             left, right = st.columns([1, 1], gap="large")
             with left:
-                score_form(a)
+                application_editor(a)
             with right:
                 if a["receipt"]:
                     receipt_panel(
