@@ -1090,35 +1090,54 @@ def student_detail(member, tutor, back_label=None, back_cb=None):
         password_block(s)
 
 
+def applicant_row(group, m):
+    """Qrupda yalnız müraciət edən tələbə: adı, FIN və müraciət etdiyi fənlər."""
+    s = m["student"]
+    apps = sorted(m["apps"], key=lambda a: a["row"], reverse=True)
+    chips = "".join(
+        f'<span class="pill pill-{status_kind(a["status"])}">{esc(a["subject"])}</span>'
+        for a in apps
+    )
+    with st.container(border=True):
+        c1, c2 = st.columns([5, 1])
+        c1.markdown(
+            f'<div class="card-title">{esc(s["name"])}</div>'
+            f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])} · Kurs {esc(s["course"])}</div>'
+            f'<div class="pills left">{chips}</div>',
+            unsafe_allow_html=True,
+        )
+        c2.button(
+            "Aç",
+            key=f"open_{s['fin']}",
+            on_click=open_student,
+            args=(group, s["fin"]),
+            use_container_width=True,
+        )
+
+
 def group_view(group, members):
-    applied = sum(1 for m in members if m["apps"])
+    # Yalnız müraciət edənlər. Müraciət etməyən tələbələr bu siyahıda göstərilmir.
+    applicants = [m for m in members if m["apps"]]
     title = group if group == UNGROUPED else f"Qrup {group}"
 
     st.button("← Qruplara qayıt", on_click=go_groups)
     st.markdown(
-        f'<div class="section">{esc(title)} · {len(members)} tələbə · {applied} müraciət edən</div>',
+        f'<div class="section">{esc(title)} · {len(applicants)} müraciət edən tələbə</div>',
         unsafe_allow_html=True,
     )
 
-    # Müraciət edənlər əvvəldə, sonra ad üzrə
-    ordered = sorted(members, key=lambda m: (not m["apps"], m["student"]["name"].lower()))
-    for m in ordered:
-        s = m["student"]
-        with st.container(border=True):
-            c1, c2 = st.columns([5, 1])
-            c1.markdown(
-                f'<div class="card-title">{esc(s["name"])}</div>'
-                f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])} · Kurs {esc(s["course"])}</div>'
-                f'<div class="pills left">{counts_html(m["apps"])}</div>',
-                unsafe_allow_html=True,
-            )
-            c2.button(
-                "Aç",
-                key=f"open_{s['fin']}",
-                on_click=open_student,
-                args=(group, s["fin"]),
-                use_container_width=True,
-            )
+    if not applicants:
+        st.info("Bu qrupda müraciət edən tələbə yoxdur.")
+        return
+
+    applicants.sort(key=lambda m: m["student"]["name"].lower())
+    for m in applicants:
+        applicant_row(group, m)
+
+    st.caption(
+        "Bu siyahıda yalnız müraciət edən tələbələr göstərilir. "
+        "Müraciəti olmayan tələbə üçün 'FIN ilə axtarış' bölməsindən istifadə edin."
+    )
 
 
 def groups_overview(groups_map):
@@ -1128,14 +1147,14 @@ def groups_overview(groups_map):
         cols = st.columns(3)
         for col, g in zip(cols, groups[i:i + 3]):
             members = groups_map[g]
-            applied = sum(1 for m in members if m["apps"])
-            apps = [a for m in members for a in m["apps"]]
+            applicants = [m for m in members if m["apps"]]
+            apps = [a for m in applicants for a in m["apps"]]
             title = g if g == UNGROUPED else f"Qrup {g}"
             with col:
                 with st.container(border=True):
                     st.markdown(
                         f'<div class="gtitle">{esc(title)}</div>'
-                        f'<div class="gsub">{len(members)} tələbə · <b>{applied}</b> nəfər müraciət edib</div>'
+                        f'<div class="gsub"><b>{len(applicants)}</b> nəfər müraciət edib</div>'
                         f'<div class="pills left">{counts_html(apps)}</div>',
                         unsafe_allow_html=True,
                     )
