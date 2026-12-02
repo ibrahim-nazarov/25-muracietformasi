@@ -91,7 +91,7 @@ html, body, .stApp { font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; }
 .pills.left { justify-content: flex-start; margin-top: 8px; }
 .section { font-size: .78rem; text-transform: uppercase; letter-spacing: .1em; font-weight: 800; opacity: .6; margin: 1rem 0 .6rem; }
 
-/* Açılan müraciət pəncərələri */
+/* Açılan fənn pəncərələri */
 div[data-testid="stExpander"] { border-radius: 16px !important; border: 1px solid rgba(127,127,127,.22) !important; margin-bottom: .6rem; overflow: hidden; }
 div[data-testid="stExpander"] summary p { font-weight: 700; font-size: .97rem; }
 
@@ -338,13 +338,28 @@ def verify_password(password, stored):
         return False
 
 
-def receipt_links(apps):
-    """Boş olmayan, təkrarsız qəbz linkləri (sıra ilə)."""
-    links = []
+def payment_key(a):
+    """Eyni ödənişə aid sətirləri tapır.
+    Əsas açar qəbz linkidir. Qəbz yoxdursa, eyni tarix-saniyəyə düşən sətirlər birləşdirilir."""
+    if a["receipt"]:
+        return ("link", a["receipt"])
+    if a["date"]:
+        return ("date", a["date"])
+    return ("row", a["row"])
+
+
+def group_payments(apps):
+    """Müraciətləri ödənişlər üzrə qruplaşdırır. Ən yeni ödəniş əvvəldə olur."""
+    buckets = {}
     for a in apps:
-        if a["receipt"] and a["receipt"] not in links:
-            links.append(a["receipt"])
-    return links
+        buckets.setdefault(payment_key(a), []).append(a)
+
+    groups = []
+    for items in buckets.values():
+        items.sort(key=lambda x: x["row"])
+        groups.append(items)
+    groups.sort(key=lambda g: max(x["row"] for x in g), reverse=True)
+    return groups
 
 
 # ---------- Giriş ----------
@@ -913,7 +928,22 @@ def password_block(student):
             st.rerun()
 
 
-# ---------- Tutor: müraciət pəncərələri (avtomatik yadda saxlama) ----------
+# ---------- Tutor: ödəniş kartları və müraciət pəncərələri ----------
+
+def payment_header_html(n, items, date_text, receipt):
+    tag = (
+        f'<span class="pill pill-receipt">🧾 Qəbz {n}</span>'
+        if receipt
+        else '<span class="pill pill-neutral">Qəbz yoxdur</span>'
+    )
+    return (
+        '<div class="head"><div>'
+        f'<div class="card-title">Ödəniş {n} · {len(items)} fən</div>'
+        f'<div class="card-meta">Müraciət tarixi: {esc(date_text)}</div>'
+        f'</div><div class="pills">{tag}</div></div>'
+        f'<div class="pills left">{counts_html(items)}</div>'
+    )
+
 
 def status_summary_html(app):
     kind = status_kind(app["status"])
@@ -1018,11 +1048,10 @@ def application_editor(app):
         st.caption("Dəyişikliklər avtomatik yadda saxlanılır. Geri qaytarmaq mümkün deyil.")
 
 
-def receipt_panel(link, n, key):
-    """Ödəniş qəbzi: önizləmə, yaxınlıq və yükləmə."""
+def receipt_panel(link, key):
+    """Ödəniş qəbzi: önizləmə, yaxınlıq və yükləmə. Bir ödənişə aid qəbz yalnız bir dəfə göstərilir."""
     st.markdown(
-        f'<div class="pills left" style="justify-content:flex-start;margin:0 0 8px">'
-        f'<span class="pill pill-receipt">🧾 Qəbz {n}</span></div>',
+        '<div class="lbl" style="margin-bottom:8px">Ödəniş qəbzi</div>',
         unsafe_allow_html=True,
     )
 
@@ -1062,33 +1091,39 @@ def receipt_panel(link, n, key):
 
 
 def application_panels(student_fin, apps):
-    """Hər fənn yuxarıdan aşağı açılan pəncərədir. Sol: balları və status, sağ: qəbz."""
+    """Müraciətlər ödənişlər üzrə qruplaşır. Eyni qəbzlə edilən fənlər bir kartda,
+    qəbz isə bir dəfə göstərilir. Hər fənnin statusu ayrıca dəyişir."""
     if not apps:
         st.info("Bu tələbənin hələ müraciəti yoxdur.")
         return
 
-    ordered = sorted(apps, key=lambda a: a["row"], reverse=True)  # ən yenisi əvvəldə
-    links = receipt_links(ordered)
-    receipt_no = {link: n for n, link in enumerate(links, start=1)}
+    st.markdown(
+        '<div class="section">Ödənişlər · fənnə klik edib statusa baxın</div>',
+        unsafe_allow_html=True,
+    )
 
-    st.markdown('<div class="section">Müraciətlər · fənnə klik edib açın</div>', unsafe_allow_html=True)
+    for n, items in enumerate(group_payments(apps), start=1):
+        receipt = next((a["receipt"] for a in items if a["receipt"]), "")
+        date_text = items[0]["date"] or "—"
+        pay_key = f"{student_fin}_{min(a['row'] for a in items)}"
 
-    for i, a in enumerate(ordered):
-        label = (
-            f'{KIND_EMOJI[status_kind(a["status"])]}  {a["subject"]} · '
-            f'{a["semester"]} · {a["credits"]} kredit'
-        )
-        with st.expander(label, expanded=(i == 0)):
+        with st.container(border=True):
+            st.markdown(
+                payment_header_html(n, items, date_text, receipt),
+                unsafe_allow_html=True,
+            )
             left, right = st.columns([1, 1], gap="large")
             with left:
-                application_editor(a)
-            with right:
-                if a["receipt"]:
-                    receipt_panel(
-                        a["receipt"],
-                        receipt_no[a["receipt"]],
-                        key=f"{student_fin}_{a['row']}",
+                for i, a in enumerate(items):
+                    label = (
+                        f'{KIND_EMOJI[status_kind(a["status"])]}  {a["subject"]} · '
+                        f'{a["semester"]} · {a["credits"]} kredit'
                     )
+                    with st.expander(label, expanded=(n == 1 and i == 0)):
+                        application_editor(a)
+            with right:
+                if receipt:
+                    receipt_panel(receipt, key=pay_key)
                 else:
                     st.warning("Tutor tərəfindən qəbz yüklənmədi.")
 
@@ -1096,7 +1131,7 @@ def application_panels(student_fin, apps):
 # ---------- Tutor: tələbə paneli ----------
 
 def student_detail(member, tutor, back_label=None, back_cb=None):
-    """Tələbənin tam paneli: müraciətlər (təsdiq + qəbz), yeni müraciət, parol."""
+    """Tələbənin tam paneli: ödənişlər (qəbzlə birlikdə), yeni müraciət, parol."""
     s = member["student"]
     apps = member["apps"]
 
