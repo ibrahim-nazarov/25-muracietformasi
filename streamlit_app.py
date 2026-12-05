@@ -161,14 +161,48 @@ button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover { backg
 
 APP_CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800;900&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Noto+Serif:ital,wght@0,400;0,700;0,800;0,900;1,400;1,700&display=swap');
 
+/* Dəyişənlər: hər səhifə öz rəng dəsti ilə (tələbə = yaşıl, tyutor = bənövşəyi) */
+:root {
+  --ink: #1F2937;
+  --muted: #134E4A;
+  --label: #047857;
+  --accent: #047857;
+  --num: #134E4A;
+  --card-bg: #FFFFFF;
+  --line: rgba(16,185,129,.28);
+  --chip-bg: #ECFDF5;
+}
 html, body, .stApp { font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; }
 #MainMenu, footer { visibility: hidden; }
 .block-container { padding-top: 1.5rem; padding-bottom: 3rem; max-width: 1180px; }
 
-/* Giriş banneri (referans bdu-logo-container üslubunda) */
+/* Yazıların hamısı açıq fonda oxunaqlı olsun (qaranlıq mövzuda ağ rəng avtomatik gəlir) */
+[data-testid="stWidgetLabel"], [data-testid="stWidgetLabel"] * { color: var(--ink) !important; opacity: 1 !important; }
+[data-testid="stCheckbox"] label, [data-testid="stCheckbox"] label * { color: var(--ink) !important; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: var(--muted) !important; opacity: 1 !important; }
+[data-testid="stVerticalBlockBorderWrapper"] { background: var(--card-bg) !important; border-radius: 18px !important; }
+[data-testid="stForm"] { background: var(--card-bg) !important; border-radius: 18px !important; }
+input, textarea { color: #1F2937 !important; }
+[data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="textarea"], [data-baseweb="select"] > div { background-color: #FFFFFF !important; }
+[data-baseweb="select"] span, [data-baseweb="select"] div { color: #1F2937 !important; }
+[data-baseweb="menu"] *, [data-baseweb="popover"] li { color: #1F2937 !important; }
+[data-testid="stFileUploaderDropzone"] { background-color: #FFFFFF !important; }
+[data-testid="stFileUploaderDropzone"] * { color: #1F2937 !important; }
+div[data-testid="stExpander"] { background: var(--card-bg) !important; border-radius: 16px !important; border: 1px solid var(--line) !important; margin-bottom: .6rem; overflow: hidden; }
+div[data-testid="stExpander"] summary p { color: var(--ink) !important; font-weight: 700; font-size: .97rem; }
+.stTabs [data-baseweb="tab"] p { color: var(--muted) !important; font-weight: 700 !important; }
+.stTabs [data-baseweb="tab"][aria-selected="true"] p { color: var(--accent) !important; font-weight: 800 !important; }
+
+/* Düymələr */
+[data-testid="stBaseButton-secondary"], button[kind="secondary"] { background: var(--card-bg) !important; border: 1px solid var(--line) !important; border-radius: 12px !important; }
+[data-testid="stBaseButton-secondary"] p, button[kind="secondary"] p { color: var(--ink) !important; font-weight: 700 !important; }
+[data-testid="stBaseButton-primary"] p, button[kind="primary"] p { color: #FFFFFF !important; font-weight: 800 !important; }
+.stButton > button, div[data-testid="stFormSubmitButton"] button { border-radius: 12px; font-weight: 700; }
+
+/* Giriş banneri (yaşıl) */
 .reg-banner { background: linear-gradient(135deg, #064E3B 0%, #16A34A 100%); padding: 40px 20px 46px 20px; border-radius: 20px; text-align: center; box-shadow: 0 15px 30px rgba(22,163,74,.25); margin-bottom: 22px; }
 .reg-banner > * { position: relative; z-index: 1; }
 .reg-banner-icon { font-size: 52px; margin-bottom: 10px; }
@@ -177,7 +211,7 @@ html, body, .stApp { font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; }
 .reg-banner-sub { color: #FBBF24 !important; font-size: 18px; font-weight: 800; margin: 0; letter-spacing: 1px; text-shadow: 0px 2px 4px rgba(0,0,0,0.2); }
 @media (max-width: 640px) { .reg-banner { padding: 25px 12px; } .reg-banner-icon { font-size: 40px; } .reg-banner-title { font-size: 20px; } }
 
-/* Tyutor girişi: rəsmi sənəd görünüşü (referans ex-paper) */
+/* Tyutor girişi: rəsmi sənəd görünüşü */
 .ex-paper { position: relative; background: #FFFFFF; color: #1E1B4B; border: 1px solid #C4B5FD; outline: 3px double #6D28D9; outline-offset: -9px; border-radius: 6px; padding: 30px 26px 20px 26px; margin-bottom: 18px; text-align: center; box-shadow: 0 12px 28px rgba(76,29,149,.20); font-family: 'Noto Serif', 'Playfair Display', 'DejaVu Serif', Georgia, serif; }
 .ex-paper-org { font-size: 13.5px; letter-spacing: 2.2px; font-weight: 800; color: #4C1D95 !important; }
 .ex-paper-fac { font-size: 11.5px; letter-spacing: 1px; font-weight: 600; color: #6D28D9 !important; margin-top: 3px; }
@@ -189,42 +223,49 @@ html, body, .stApp { font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; }
 .ex-paper-sub { font-size: 14px; font-style: italic; color: #6B21A8 !important; margin-top: 4px; }
 .ex-paper-meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-family: 'Courier New', monospace; font-size: 11.5px; color: #6B7280 !important; border-top: 1px dashed #C4B5FD; margin-top: 16px; padding-top: 10px; }
 
-.info-note { background-color: rgba(255,255,255,.85); border-left: 5px solid #059669; padding: 14px 18px; border-radius: 0 10px 10px 0; margin-bottom: 14px; font-size: 14.5px; line-height: 1.55; color: #134E4A; }
-.custom-divider { height: 2px; background: linear-gradient(to right, transparent, rgba(4,120,87,.45), transparent); margin: 22px 0; border-radius: 5px; }
+.info-note { background-color: #FFFFFF; border-left: 5px solid #059669; padding: 14px 18px; border-radius: 0 10px 10px 0; margin-bottom: 14px; font-size: 14.5px; line-height: 1.55; color: var(--muted); }
+.custom-divider { height: 2px; background: linear-gradient(to right, transparent, rgba(4,120,87,.35), transparent); margin: 22px 0; border-radius: 5px; }
 
 .reg-info { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
-.reg-info > div { border-radius: 16px; padding: 14px 16px; background: #FFFFFF; border: 1px solid rgba(16,185,129,.28); box-shadow: 0 8px 20px -14px rgba(6,78,59,.5); }
-.reg-cd-title { font-weight: 800; color: #064E3B; margin: 4px 0 2px 0; }
+.reg-info > div { border-radius: 16px; padding: 14px 16px; background: var(--card-bg); border: 1px solid var(--line); box-shadow: 0 8px 20px -14px rgba(6,78,59,.4); }
+.reg-cd-title { font-weight: 800; color: var(--accent); margin: 4px 0 2px 0; }
 @media (max-width: 560px) { .reg-info { grid-template-columns: 1fr; } }
 
-/* Kartlar və statuslar (tutor və tələbə paneli) */
-.topbar { border-radius: 20px; padding: 24px 28px; margin-bottom: 1.25rem; color: #fff; background: radial-gradient(circle at 92% 0%, rgba(255,255,255,.22), transparent 42%), linear-gradient(120deg, #064E3B 0%, #047857 58%, #16A34A 100%); box-shadow: 0 16px 36px -18px rgba(6,78,59,.8); }
-.topbar .eyebrow { font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; opacity: .8; }
-.topbar h1 { color: #fff; font-size: 1.6rem; font-weight: 800; margin: .25rem 0 0; letter-spacing: -.01em; }
-.topbar p { margin: .3rem 0 0; opacity: .88; font-size: .93rem; }
-.card { border-radius: 16px; padding: 16px 18px; margin-bottom: 12px; border: 1px solid rgba(127,127,127,.2); background: rgba(255,255,255,.92); }
+/* Tələbə paneli başlığı (yaşıl) */
+.topbar { border-radius: 20px; padding: 24px 28px; margin-bottom: 1.25rem; background: radial-gradient(circle at 92% 0%, rgba(255,255,255,.22), transparent 42%), linear-gradient(120deg, #064E3B 0%, #047857 58%, #16A34A 100%); box-shadow: 0 16px 36px -18px rgba(6,78,59,.8); }
+.topbar, .topbar * { color: #FFFFFF !important; }
+.topbar .eyebrow { font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; opacity: .85; }
+.topbar h1 { font-size: 1.6rem; font-weight: 800; margin: .25rem 0 0; letter-spacing: -.01em; }
+.topbar p { margin: .3rem 0 0; opacity: .92; font-size: .93rem; }
+
+/* Kartlar */
+.card { border-radius: 16px; padding: 16px 18px; margin-bottom: 12px; border: 1px solid var(--line); background: var(--card-bg); color: var(--ink); box-shadow: 0 6px 16px rgba(15,23,42,.05); }
 .card.k-ok { border-left: 5px solid #16a34a; }
 .card.k-wait { border-left: 5px solid #eab308; }
 .card.k-bad { border-left: 5px solid #dc2626; }
-.card-title { font-weight: 800; font-size: 1.02rem; }
-.card-meta { font-size: .86rem; opacity: .72; margin-top: 3px; }
-.gtitle { font-size: 1.25rem; font-weight: 800; }
-.gsub { font-size: .86rem; opacity: .75; margin: 4px 0 10px; }
-.lbl { font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; opacity: .65; }
-.val { font-size: 1.15rem; font-weight: 800; margin: 2px 0 8px; }
+.card-title { font-weight: 800; font-size: 1.02rem; color: var(--ink); }
+.card-meta { font-size: .88rem; color: var(--muted); margin-top: 3px; }
+.gtitle { font-size: 1.25rem; font-weight: 800; color: var(--ink); }
+.gsub { font-size: .88rem; color: var(--muted); margin: 4px 0 10px; }
+.lbl { font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; font-weight: 800; color: var(--label); }
+.val { font-size: 1.15rem; font-weight: 800; margin: 2px 0 8px; color: var(--ink); }
 .head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
 .pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .pills.left { justify-content: flex-start; margin-top: 8px; }
-.section { font-size: .78rem; text-transform: uppercase; letter-spacing: .1em; font-weight: 800; opacity: .6; margin: 1rem 0 .6rem; }
+.section { font-size: .8rem; text-transform: uppercase; letter-spacing: .1em; font-weight: 800; color: var(--label); margin: 1rem 0 .6rem; }
 
-div[data-testid="stExpander"] { border-radius: 16px !important; border: 1px solid rgba(127,127,127,.22) !important; margin-bottom: .6rem; overflow: hidden; background: rgba(255,255,255,.92); }
-div[data-testid="stExpander"] summary p { font-weight: 700; font-size: .97rem; }
+/* Statistika */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 1rem; }
+.stat { border-radius: 16px; padding: 14px 16px; border: 1px solid var(--line); background: var(--card-bg); box-shadow: 0 4px 12px rgba(15,23,42,.05); text-align: center; }
+.stat .v { font-size: 1.6rem; font-weight: 900; line-height: 1.1; color: var(--num); }
+.stat .l { font-size: .82rem; font-weight: 700; color: var(--muted); margin-top: 4px; }
 
+/* Statuslar */
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
 .pill-wait { background: #fef08a; color: #713f12; }
 .pill-ok { background: #bbf7d0; color: #14532d; }
 .pill-bad { background: #fecaca; color: #7f1d1d; }
-.pill-neutral { background: rgba(127,127,127,.16); }
+.pill-neutral { background: #F1F5F9; color: #1F2937; }
 .pill-receipt { background: #ede9fe; color: #5b21b6; }
 .pill-received { background: #e0e7ff; color: #3730a3; }
 .pill-review { background: #fef3c7; color: #92400e; }
@@ -234,39 +275,133 @@ div[data-testid="stExpander"] summary p { font-weight: 700; font-size: .97rem; }
 .pill-kindabs { background: #E9D5FF; color: #6B21A8; }
 
 .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 14px; }
-.step { height: 6px; border-radius: 999px; background: rgba(127,127,127,.22); }
+.step { height: 6px; border-radius: 999px; background: #E5E7EB; }
 .step.on { background: linear-gradient(90deg, #059669, #10B981); }
-.step-labels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: .74rem; opacity: .7; margin-top: 6px; }
+.step-labels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: .76rem; color: var(--muted); margin-top: 6px; }
 
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 1rem; }
-.stat { border-radius: 16px; padding: 14px 16px; border: 1px solid rgba(127,127,127,.2); background: rgba(255,255,255,.92); }
-.stat .v { font-size: 1.5rem; font-weight: 800; line-height: 1.1; }
-.stat .l { font-size: .8rem; opacity: .7; margin-top: 4px; }
-
-.notice { border-radius: 16px; padding: 16px 20px; margin-bottom: 12px; border: 1px solid rgba(127,127,127,.2); }
-.notice-open { background: rgba(255,255,255,.92); border-color: rgba(16,185,129,.35); }
+.notice { border-radius: 16px; padding: 16px 20px; margin-bottom: 12px; border: 1px solid var(--line); }
+.notice-open { background: var(--card-bg); color: var(--ink); }
 .notice-closed { background: #fee2e2; border-color: #fecaca; color: #7f1d1d; }
 .notice-empty { background: #fef9c3; border-color: #fde68a; color: #713f12; }
+
+/* Tyutor səhifəsi: tələbə və qrup kartları (referans ex-card üslubu) */
+.ex-card { background: var(--card-bg); border: 1px solid var(--line); border-radius: 20px; padding: 16px 18px 12px 18px; margin-bottom: 10px; color: var(--ink); box-shadow: 0 8px 20px rgba(124,58,237,.08); }
+.ex-card-top { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.ex-avatar { width: 52px; height: 52px; flex-shrink: 0; border-radius: 50%; background: linear-gradient(135deg, #FBCFE8, #DDD6FE); display: flex; align-items: center; justify-content: center; font-size: 26px; }
+.ex-name { font-size: 18px; font-weight: 800; color: var(--ink); line-height: 1.25; }
+.ex-fin { font-size: 12.5px; font-weight: 700; color: var(--label); letter-spacing: 1px; }
+.ex-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 8px; }
+.ex-chip { background: var(--chip-bg); border: 1px solid var(--line); color: var(--ink); padding: 5px 11px; border-radius: 14px; font-size: 12.5px; font-weight: 600; }
+.ex-group-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-radius: 16px; margin: 4px 0 10px 0; font-weight: 800; font-size: 16px; box-shadow: 0 6px 16px rgba(0,0,0,.12); }
+.ex-group-head, .ex-group-head * { color: #FFFFFF !important; }
+.ex-group-count { background: rgba(255,255,255,.28); padding: 3px 12px; border-radius: 20px; font-size: 13px; }
 
 @media (max-width: 640px) {
   .block-container { padding: 1rem 1rem 2rem; }
   .topbar { padding: 20px; }
   .topbar h1 { font-size: 1.3rem; }
+  .ex-chip { font-size: 12px; }
 }
+</style>
+"""
+
+TUTOR_THEME_CSS = """
+<style>
+/* Tyutor səhifəsi: bənövşəyi-çəhrayı palitra, açıq fon */
+:root {
+  --ink: #3B0764;
+  --muted: #6B21A8;
+  --label: #A21CAF;
+  --accent: #7C3AED;
+  --num: #4C1D95;
+  --card-bg: #FFFFFF;
+  --line: rgba(168,85,247,.28);
+  --chip-bg: #FDF2F8;
+}
+.stApp { background: radial-gradient(circle at 6% 0%, #FCE7F3 0%, transparent 36%), radial-gradient(circle at 98% 100%, #DDD6FE 0%, transparent 40%), linear-gradient(180deg, #FDF8FF 0%, #F5EEFF 100%) !important; }
+[data-testid="stAppViewContainer"], [data-testid="stMain"], section.main { background: transparent !important; }
+[data-testid="stHeader"] { background: transparent !important; }
+button[kind="primary"], [data-testid="stBaseButton-primary"] { background: linear-gradient(135deg, #EC4899 0%, #A855F7 100%) !important; border: none !important; box-shadow: 0 6px 16px rgba(168,85,247,.25); }
+button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover { background: linear-gradient(135deg, #DB2777 0%, #9333EA 100%) !important; }
+.stDownloadButton > button, [data-testid="stDownloadButton"] button { background: linear-gradient(135deg, #EC4899 0%, #A855F7 100%) !important; border: none !important; border-radius: 10px !important; }
+.stDownloadButton > button p, [data-testid="stDownloadButton"] button p { color: #FFFFFF !important; font-weight: 700 !important; }
+
+/* Xoş gəlmisiniz hero-su */
+@keyframes tyu-float { 0%, 100% { transform: translateY(0) rotate(-7deg); } 50% { transform: translateY(-10px) rotate(7deg); } }
+@keyframes tyu-pop { 0% { transform: scale(.96); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+.tyu-hero { position: relative; overflow: hidden; border-radius: 26px; padding: 30px 22px 24px 22px; margin-bottom: 18px; text-align: center; background: radial-gradient(circle at 10% 16%, rgba(244,114,182,.30), transparent 42%), radial-gradient(circle at 90% 86%, rgba(167,139,250,.42), transparent 46%), linear-gradient(135deg, #FAF5FF 0%, #F3E8FF 45%, #FCE7F3 100%); border: 1px solid rgba(196,181,253,.85); box-shadow: 0 18px 42px rgba(124,58,237,.18); animation: tyu-pop .5s ease both; }
+.tyu-fl { position: absolute; font-size: 26px; line-height: 1; pointer-events: none; animation: tyu-float 5.2s ease-in-out infinite; filter: drop-shadow(0 4px 6px rgba(124,58,237,.25)); }
+.tyu-avatar { position: relative; z-index: 2; width: 84px; height: 84px; margin: 0 auto 10px auto; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 42px; background: linear-gradient(135deg, #FFFFFF, #F3E8FF); box-shadow: 0 0 0 4px rgba(255,255,255,.95), 0 0 0 8px rgba(167,139,250,.5), 0 12px 26px rgba(124,58,237,.25); }
+.tyu-hi { position: relative; z-index: 2; font-size: 12px; letter-spacing: 3px; font-weight: 800; color: #A855F7 !important; }
+.tyu-name { position: relative; z-index: 2; font-size: clamp(22px, 5.5vw, 32px); font-weight: 900; line-height: 1.2; margin: 4px 0 6px 0; color: #4C1D95 !important; }
+.tyu-sub { position: relative; z-index: 2; color: #6B21A8 !important; font-size: 14.5px; font-weight: 600; }
+.tyu-pill { position: relative; z-index: 2; display: inline-block; margin-top: 12px; padding: 6px 18px; border-radius: 22px; background: rgba(255,255,255,.9); border: 1px solid #DDD6FE; color: #6D28D9 !important; font-weight: 800; font-size: 13px; }
+@media (max-width: 560px) { .tyu-fl { display: none; } }
 </style>
 """
 
 
 def inject_theme():
     st.markdown(APP_CSS, unsafe_allow_html=True)
+    if st.session_state.get("role") == "tutor":
+        st.markdown(TUTOR_THEME_CSS, unsafe_allow_html=True)
+    else:
+        st.markdown(
+            "<style>\n" + _page_bg_css()
+            + _layer_css(".reg-banner", "#FFFFFF", 0.13, 0.38, ("#022C22", 0.55, "rgba(2,44,34,.55)", 104, 74))
+            + _layer_css(".ex-paper", "#6D28D9", 0.10, 0.30, ("#4C1D95", 0.22, "rgba(76,29,149,.22)", 100, 74))
+            + "\n</style>",
+            unsafe_allow_html=True,
+        )
+
+
+TUTOR_MODES = ["Qruplar", "Qrup nömrəsi ilə axtarış", "FIN ilə axtarış"]
+GROUP_GRADIENTS = [
+    "linear-gradient(135deg, #EC4899 0%, #A855F7 100%)",
+    "linear-gradient(135deg, #8B5CF6 0%, #6366F1 100%)",
+    "linear-gradient(135deg, #F472B6 0%, #DB2777 100%)",
+    "linear-gradient(135deg, #A78BFA 0%, #7C3AED 100%)",
+]
+
+
+def _set_state(key, value):
+    st.session_state[key] = value
+
+
+def choice_buttons(options, state_key):
+    """Seçim düymələri (radio əvəzinə). Seçilmiş variant bənövşəyi rənglə görünür."""
+    current = st.session_state.get(state_key)
+    if current not in options:
+        current = options[0]
+    cols = st.columns(len(options))
+    for i, (col, opt) in enumerate(zip(cols, options)):
+        col.button(
+            opt,
+            key=f"{state_key}_btn_{i}",
+            on_click=_set_state,
+            args=(state_key, opt),
+            type="primary" if opt == current else "secondary",
+            use_container_width=True,
+        )
+    return current
+
+
+def tyutor_hero(name):
+    flowers = "".join(
+        f'<span class="tyu-fl" style="{pos}">{em}</span>'
+        for em, pos in [("🌸", "top:10px; left:14px;"), ("🌷", "top:16px; right:16px;"),
+                        ("🌼", "bottom:12px; left:18px;"), ("🌺", "bottom:10px; right:16px;")]
+    )
     st.markdown(
-        "<style>\n" + _page_bg_css()
-        + _layer_css(".reg-banner", "#FFFFFF", 0.13, 0.38, ("#022C22", 0.55, "rgba(2,44,34,.55)", 104, 74))
-        + _layer_css(".ex-paper", "#6D28D9", 0.10, 0.30, ("#4C1D95", 0.22, "rgba(76,29,149,.22)", 100, 74))
-        + "\n</style>",
+        '<div class="tyu-hero">' + flowers
+        + '<div class="tyu-avatar">🌷</div>'
+        + '<div class="tyu-hi">✿ XOŞ GƏLMİSİNİZ ✿</div>'
+        + f'<div class="tyu-name">{esc(name)}</div>'
+        + '<div class="tyu-sub">Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri</div>'
+        + '<div class="tyu-pill">🌿 Tyutor paneli</div>'
+        + '</div>',
         unsafe_allow_html=True,
     )
-
 
 # ---------- Köməkçilər ----------
 
@@ -833,13 +968,8 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
 
     # Tyutor tələbə adından həm 25%, həm də Gəlmədi növ müraciət yarada bilər. Tələbə yalnız 25% edir.
     if by_tutor:
-        kind = st.radio(
-            "Müraciətin növü",
-            KIND_OPTIONS,
-            horizontal=True,
-            key=f"{form_key}_kind",
-            help="25% — ən çox 2 fən. Gəlmədi — imtahana gəlməyən tələbə üçün fənn sayına limit yoxdur.",
-        )
+        kind = choice_buttons(KIND_OPTIONS, f"{form_key}_kind")
+        st.caption("25% — ən çox 2 fən. Gəlmədi — imtahana gəlməyən tələbə üçün fənn sayına limit yoxdur.")
     else:
         kind = KIND_25
     limited = kind == KIND_25
@@ -1348,12 +1478,20 @@ def student_detail(member, tutor, back_label=None, back_cb=None):
         st.button(back_label, on_click=back_cb)
 
     st.markdown(
-        '<div class="card"><div class="head"><div>'
-        f'<div class="card-title">{esc(s["name"])}</div>'
-        f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])}</div>'
-        f'<div class="card-meta">Kurs: {esc(s["course"])} · Qrup: {esc(s["group"])} · '
-        f'{esc(s["payment_form"])} · {esc(s["language"])}</div>'
-        f'</div><div class="pills">{counts_html(apps)}</div></div></div>',
+        '<div class="ex-card">'
+        '<div class="ex-card-top">'
+        '<div class="ex-avatar">🧑‍🎓</div>'
+        f'<div><div class="ex-name">{esc(s["name"])}</div>'
+        f'<div class="ex-fin">FİN: {esc(s["fin"])}</div></div></div>'
+        '<div class="ex-chips">'
+        f'<span class="ex-chip">🎯 {esc(s["specialty"])}</span>'
+        f'<span class="ex-chip">📅 Kurs {esc(s["course"])}</span>'
+        f'<span class="ex-chip">👥 Qrup {esc(s["group"])}</span>'
+        f'<span class="ex-chip">🪙 {esc(s["payment_form"])}</span>'
+        f'<span class="ex-chip">🌐 {esc(s["language"])}</span>'
+        '</div>'
+        f'<div class="pills left">{counts_html(apps)}</div>'
+        '</div>',
         unsafe_allow_html=True,
     )
 
@@ -1366,15 +1504,20 @@ def student_detail(member, tutor, back_label=None, back_cb=None):
     with tab_pw:
         password_block(s)
 
-
 def applicant_row(group, m):
-    """Qrupda yalnız müraciət edən tələbə: adı, FIN və sadə sayğac."""
+    """Qrupda yalnız müraciət edən tələbə: adı, FIN, ixtisas və sayğac."""
     s = m["student"]
     with st.container(border=True):
         c1, c2 = st.columns([5, 1])
         c1.markdown(
-            f'<div class="card-title">{esc(s["name"])}</div>'
-            f'<div class="card-meta">FIN: {esc(s["fin"])} · {esc(s["specialty"])} · Kurs {esc(s["course"])}</div>'
+            '<div class="ex-card-top">'
+            '<div class="ex-avatar">🧑‍🎓</div>'
+            f'<div><div class="ex-name">{esc(s["name"])}</div>'
+            f'<div class="ex-fin">FİN: {esc(s["fin"])}</div></div></div>'
+            '<div class="ex-chips">'
+            f'<span class="ex-chip">🎯 {esc(s["specialty"])}</span>'
+            f'<span class="ex-chip">📅 Kurs {esc(s["course"])}</span>'
+            '</div>'
             f'<div class="pills left">{counts_html(m["apps"])}</div>',
             unsafe_allow_html=True,
         )
@@ -1383,9 +1526,9 @@ def applicant_row(group, m):
             key=f"open_{s['fin']}",
             on_click=open_student,
             args=(group, s["fin"]),
+            type="primary",
             use_container_width=True,
         )
-
 
 def group_view(group, members):
     # Yalnız müraciət edənlər. Müraciət etməyən tələbələr bu siyahıda göstərilmir.
@@ -1417,19 +1560,21 @@ def groups_overview(groups_map):
     groups = sorted(groups_map, key=natural_key)
     for i in range(0, len(groups), 3):
         cols = st.columns(3)
-        for col, g in zip(cols, groups[i:i + 3]):
+        for idx, (col, g) in enumerate(zip(cols, groups[i:i + 3])):
             members = groups_map[g]
             applicants = [m for m in members if m["apps"]]
             apps = [a for m in applicants for a in m["apps"]]
             title = g if g == UNGROUPED else f"Qrup {g}"
+            grad = GROUP_GRADIENTS[(i + idx) % len(GROUP_GRADIENTS)]
             with col:
+                st.markdown(
+                    f'<div class="ex-group-head" style="background:{grad};">'
+                    f'<span>{esc(title)}</span>'
+                    f'<span class="ex-group-count">{len(applicants)} nəfər</span></div>',
+                    unsafe_allow_html=True,
+                )
                 with st.container(border=True):
-                    st.markdown(
-                        f'<div class="gtitle">{esc(title)}</div>'
-                        f'<div class="gsub"><b>{len(applicants)}</b> nəfər müraciət edib</div>'
-                        f'<div class="pills left">{counts_html(apps)}</div>',
-                        unsafe_allow_html=True,
-                    )
+                    st.markdown(f'<div class="pills left">{counts_html(apps)}</div>', unsafe_allow_html=True)
                     st.button(
                         "Qrupu aç",
                         key=f"grp_{g}",
@@ -1437,7 +1582,6 @@ def groups_overview(groups_map):
                         args=(g,),
                         use_container_width=True,
                     )
-
 
 def tutor_groups_mode(roster, tutor):
     # Yalnız ən azı bir müraciəti olan qruplar görünür
@@ -1561,7 +1705,7 @@ def tutor_page(tutor_name):
         st.error("Tyutor məlumatı tapılmadı. Tutorlar cədvəlini yoxlayın.")
         return
 
-    topbar("Tyutor paneli", tutor_name, "Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri")
+    tyutor_hero(tutor_name)
 
     flash = st.session_state.pop("flash", None)
     if flash:
@@ -1583,21 +1727,15 @@ def tutor_page(tutor_name):
         (sum(1 for a in all_apps if a["status"] == STATUS_APPROVED), "Təsdiqlənmiş"),
     ])
 
-    mode = st.radio(
-        "Görünüş",
-        ["Qruplar", "Qrup nömrəsi ilə axtarış", "FIN ilə axtarış"],
-        horizontal=True,
-        key="t_mode",
-        label_visibility="collapsed",
-    )
+    mode = choice_buttons(TUTOR_MODES, "t_mode")
+    st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
 
-    if mode == "Qruplar":
+    if mode == TUTOR_MODES[0]:
         tutor_groups_mode(roster, tutor)
-    elif mode == "Qrup nömrəsi ilə axtarış":
+    elif mode == TUTOR_MODES[1]:
         tutor_group_pick_mode(roster, tutor)
     else:
         tutor_fin_mode(roster, tutor)
-
 
 # ---------- Əsas axın ----------
 
