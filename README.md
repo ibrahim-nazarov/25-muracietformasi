@@ -1,4 +1,4 @@
-# 25% ödəniş müraciəti portalı
+# 25% müraciəti portalı
 
 Streamlit ilə hazırlanmış tələbə və tutor portalı. Məlumatlar Google Sheet-də, qəbzlər Google Drive-dadır.
 
