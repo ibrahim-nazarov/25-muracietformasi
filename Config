@@ -1,0 +1,5 @@
+25faiz/
+├── 25_imtahan_qeydiyyat_app.py
+├── sheets.py
+└── .streamlit/
+    └── config.toml
