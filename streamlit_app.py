@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import re
@@ -14,6 +15,11 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import sheets as db
+
+try:  # Excel yükləmə üçün. requirements.txt-də "openpyxl" olmalıdır.
+    import openpyxl
+except ImportError:
+    openpyxl = None
 
 st.set_page_config(page_title="25% imtahanına qeydiyyat", page_icon="🎓", layout="wide")
 
@@ -36,6 +42,13 @@ STATUS_REVIEW = "Müraciətinizə baxılır"
 STATUS_APPROVED = "Müraciətiniz təsdiq edildi"
 STATUS_CANCELLED = "Müraciətiniz ləğv edildi"
 STATUSES = [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED]
+# Tyutor üçün ekranda görünən yazılar (sheet-dəki dəyər dəyişmir)
+TUTOR_STATUS_LABEL = {
+    STATUS_RECEIVED: "Müraciət qəbul edildi",
+    STATUS_REVIEW: "Müraciətə baxılır",
+    STATUS_APPROVED: "Müraciət təsdiq edildi",
+    STATUS_CANCELLED: "Müraciət ləğv edildi",
+}
 
 # Tyutor tərəfi: yalnız irəli keçid. Cari status və ondan sonrakılar göstərilir.
 # Təsdiqlənmiş müraciət dəyişmir, ləğv edilmiş müraciət də dəyişmir.
@@ -196,6 +209,34 @@ div[data-testid="stExpander"] summary p { color: var(--ink) !important; font-wei
 .stTabs [data-baseweb="tab"] p { color: var(--muted) !important; font-weight: 700 !important; }
 .stTabs [data-baseweb="tab"][aria-selected="true"] p { color: var(--accent) !important; font-weight: 800 !important; }
 
+/* Açıq fon: Streamlit qaranlıq mövzuda olsa belə, bütün widget-lər açıq və mətnləri oxunaqlı qalır */
+:root, .stApp { color-scheme: light; }
+.stApp { color: var(--ink); }
+[data-testid="stMarkdownContainer"] p { color: var(--ink); }
+[data-testid="stHeader"] { background: transparent !important; }
+[data-testid="stHeader"] svg, [data-testid="stToolbar"] svg { fill: var(--ink) !important; color: var(--ink) !important; }
+[data-testid="stDecoration"] { display: none !important; }
+div[data-testid="stExpander"] details, div[data-testid="stExpander"] summary, div[data-testid="stExpander"] details > div { background-color: var(--card-bg) !important; color: var(--ink) !important; }
+div[data-testid="stExpander"] summary svg { fill: var(--ink) !important; }
+[data-testid="stTextInput"] [data-baseweb="input"], [data-testid="stTextInput"] [data-baseweb="base-input"] { background-color: #FFFFFF !important; }
+[data-testid="stTextInput"] input { background: transparent !important; color: var(--ink) !important; -webkit-text-fill-color: var(--ink) !important; }
+input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 1 !important; -webkit-text-fill-color: #6B7280 !important; }
+[data-baseweb="select"] > div { background-color: #FFFFFF !important; border-color: var(--line) !important; }
+[data-baseweb="select"] > div:has(input:disabled) { background-color: #F3F4F6 !important; }
+[data-baseweb="select"] div, [data-baseweb="select"] span, [data-baseweb="select"] input { color: var(--ink) !important; -webkit-text-fill-color: var(--ink) !important; opacity: 1 !important; }
+[data-baseweb="select"] input::placeholder { color: #6B7280 !important; -webkit-text-fill-color: #6B7280 !important; }
+[data-baseweb="select"] svg { fill: var(--ink) !important; }
+[data-baseweb="tag"] { background-color: var(--accent) !important; }
+[data-baseweb="tag"] span, [data-baseweb="tag"] div { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; }
+[data-baseweb="popover"] ul, [data-baseweb="menu"] ul, [data-baseweb="popover"] [data-baseweb="menu"] { background-color: #FFFFFF !important; }
+[data-baseweb="popover"] li, [data-baseweb="menu"] li, [role="option"] { background-color: #FFFFFF !important; color: var(--ink) !important; }
+[data-baseweb="popover"] li:hover, [role="option"]:hover, [role="option"][aria-selected="true"] { background-color: #F5F3FF !important; }
+[data-testid="stPopoverBody"] { background-color: #FFFFFF !important; color: var(--ink) !important; }
+[data-testid="stFileUploaderDropzone"] button { background-color: #FFFFFF !important; color: var(--ink) !important; border: 1px solid var(--line) !important; }
+[data-testid="stFileUploaderDropzone"] button p { color: var(--ink) !important; }
+[data-testid="stSlider"] [data-testid="stTickBarMin"], [data-testid="stSlider"] [data-testid="stTickBarMax"], [data-testid="stSlider"] [data-testid="stThumbValue"] { color: var(--ink) !important; }
+[data-testid="stCheckbox"] label, [data-testid="stCheckbox"] label * { color: var(--ink) !important; }
+
 /* Düymələr */
 [data-testid="stBaseButton-secondary"], button[kind="secondary"] { background: var(--card-bg) !important; border: 1px solid var(--line) !important; border-radius: 12px !important; }
 [data-testid="stBaseButton-secondary"] p, button[kind="secondary"] p { color: var(--ink) !important; font-weight: 700 !important; }
@@ -355,7 +396,7 @@ def inject_theme():
         )
 
 
-TUTOR_MODES = ["Qruplar", "Qrup nömrəsi ilə axtarış", "FIN ilə axtarış"]
+TUTOR_MODES = ["Qruplar", "Qrup nömrəsi ilə axtarış", "FIN ilə axtarış", "Excel ilə müraciət"]
 GROUP_GRADIENTS = [
     "linear-gradient(135deg, #EC4899 0%, #A855F7 100%)",
     "linear-gradient(135deg, #8B5CF6 0%, #6366F1 100%)",
@@ -449,7 +490,8 @@ def status_pill(status):
 
 def status_badge(status):
     """Tyutor tərəfi: yaşıl (təsdiq), sarı (gözləyir), qırmızı (ləğv)."""
-    return f'<span class="pill pill-{status_kind(status)}">{esc(status) or "Status yoxdur"}</span>'
+    label = TUTOR_STATUS_LABEL.get(status, status) or "Status yoxdur"
+    return f'<span class="pill pill-{status_kind(status)}">{esc(label)}</span>'
 
 
 def counts_html(apps):
@@ -610,7 +652,8 @@ def payment_key(a):
     if a["receipt"]:
         return ("link", a["receipt"])
     if a["date"]:
-        return ("date", a["date"])
+        # Eyni saniyədə yaradılsa belə, 25% və Gəlmədi ayrı ödəniş kartında qalır
+        return ("date", a["date"], app_kind(a))
     return ("row", a["row"])
 
 
@@ -1332,7 +1375,7 @@ def save_application(app):
         return
 
     if "status" in updates:
-        st.session_state[f"flash_{row}"] = f"Status yeniləndi: {new_status}"
+        st.session_state[f"flash_{row}"] = f"Status yeniləndi: {TUTOR_STATUS_LABEL.get(new_status, new_status)}"
     else:
         st.session_state[f"flash_{row}"] = "Ballar yadda saxlanıldı."
 
@@ -1376,6 +1419,7 @@ def application_editor(app):
         options,
         index=options.index(current),
         key=f"status_{row}",
+        format_func=lambda s: TUTOR_STATUS_LABEL.get(s, s),
         on_change=save_application,
         args=(app,),
         disabled=len(options) == 1,
@@ -1504,8 +1548,8 @@ def student_detail(member, tutor, back_label=None, back_cb=None):
     with tab_pw:
         password_block(s)
 
-def applicant_row(group, m):
-    """Qrupda yalnız müraciət edən tələbə: adı, FIN, ixtisas və sayğac."""
+def student_row(group, m):
+    """Qrupda tələbə: adı, FIN, ixtisas və müraciət sayğacı (müraciəti olmayanda 'Müraciət yoxdur')."""
     s = m["student"]
     with st.container(border=True):
         c1, c2 = st.columns([5, 1])
@@ -1531,32 +1575,28 @@ def applicant_row(group, m):
         )
 
 def group_view(group, members):
-    # Yalnız müraciət edənlər. Müraciət etməyən tələbələr bu siyahıda göstərilmir.
+    # Qrupun bütün tələbələri. Müraciəti olanlar əvvəldə, sonra qalanları (ad sırası ilə).
     applicants = [m for m in members if m["apps"]]
     title = group if group == UNGROUPED else f"Qrup {group}"
 
     st.button("← Qruplara qayıt", on_click=go_groups)
     st.markdown(
-        f'<div class="section">{esc(title)} · {len(applicants)} müraciət edən tələbə</div>',
+        f'<div class="section">{esc(title)} · {len(members)} tələbə · {len(applicants)} müraciət edən</div>',
         unsafe_allow_html=True,
     )
 
-    if not applicants:
-        st.info("Bu qrupda müraciət edən tələbə yoxdur.")
-        return
-
-    applicants.sort(key=lambda m: m["student"]["name"].lower())
-    for m in applicants:
-        applicant_row(group, m)
+    ordered = sorted(members, key=lambda m: (not m["apps"], m["student"]["name"].lower()))
+    for m in ordered:
+        student_row(group, m)
 
     st.caption(
-        "Bu siyahıda yalnız müraciət edən tələbələr göstərilir. "
-        "Müraciəti olmayan tələbə üçün 'Qrup nömrəsi ilə axtarış' və ya 'FIN ilə axtarış' bölməsindən istifadə edin."
+        "Tələbəni 'Aç' düyməsi ilə açıb 'Yeni müraciət' bölməsindən 25% və ya Gəlmədi müraciəti yarada bilərsiniz. "
+        "Müraciəti olmayan tələbələr də bu siyahıdadır."
     )
 
 
 def groups_overview(groups_map):
-    st.markdown('<div class="section">Müraciət edən tələbələrin qrupları</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section">Sizin qruplarınız</div>', unsafe_allow_html=True)
     groups = sorted(groups_map, key=natural_key)
     for i in range(0, len(groups), 3):
         cols = st.columns(3)
@@ -1570,7 +1610,7 @@ def groups_overview(groups_map):
                 st.markdown(
                     f'<div class="ex-group-head" style="background:{grad};">'
                     f'<span>{esc(title)}</span>'
-                    f'<span class="ex-group-count">{len(applicants)} nəfər</span></div>',
+                    f'<span class="ex-group-count">{len(members)} tələbə</span></div>',
                     unsafe_allow_html=True,
                 )
                 with st.container(border=True):
@@ -1584,13 +1624,10 @@ def groups_overview(groups_map):
                     )
 
 def tutor_groups_mode(roster, tutor):
-    # Yalnız ən azı bir müraciəti olan qruplar görünür
-    visible = {g: ms for g, ms in roster.items() if any(m["apps"] for m in ms)}
+    # Bütün qruplar görünür: müraciəti olmayan tələbəyə də müraciət yaratmaq olar
+    visible = roster
     if not visible:
-        st.info(
-            "Hələ müraciət edən tələbə yoxdur. "
-            "Tələbəni 'Qrup nömrəsi ilə axtarış' və ya 'FIN ilə axtarış' bölməsindən tapıb müraciət yarada bilərsiniz."
-        )
+        st.info("Sizin tələbələrinizə aid qrup tapılmadı.")
         return
 
     group = st.session_state.get("t_group")
@@ -1699,6 +1736,293 @@ def tutor_fin_mode(roster, tutor):
     student_detail(by_fin[fin], tutor, back_label="✕ Axtarışı bağla", back_cb=clear_fin_search)
 
 
+# ---------- Tyutor: Excel ilə toplu müraciət ----------
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+EXCEL_COLUMNS = {
+    "fin": ("fin kod", "fin kodu", "fin"),
+    "subject": ("fənn", "fənn adı", "fenn"),
+    "semester": ("semestr",),
+    "kind": ("25% or gəlmədi", "25% or gelmedi", "müraciət növü", "növ"),
+}
+
+
+def _norm(value):
+    return str(value or "").strip().lower()
+
+
+def parse_kind(text):
+    """'25%' və ya 'Gəlmədi'. Boş olarsa 25% sayılır. Tanınmayan dəyər üçün None."""
+    v = _norm(text)
+    if not v:
+        return KIND_25
+    if v.startswith("gəlm") or v.startswith("gelm"):
+        return KIND_ABSENT
+    if v.startswith("25"):
+        return KIND_25
+    return None
+
+
+def read_excel_rows(data):
+    """Excel-in ilk vərəqini oxuyur. Başlıq sətrini sütun adlarına görə tapır."""
+    if openpyxl is None:
+        raise RuntimeError("openpyxl quraşdırılmayıb")
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        ws = wb.worksheets[0]
+        col_of = None
+        rows = []
+        for row_no, raw in enumerate(ws.iter_rows(values_only=True), start=1):
+            cells = ["" if v is None else str(v).strip() for v in (raw or ())]
+            if not any(cells):
+                continue
+            if col_of is None:
+                names = [re.sub(r"\s+", " ", c).lower() for c in cells]
+                col_of = {}
+                for key, aliases in EXCEL_COLUMNS.items():
+                    for alias in aliases:
+                        if alias in names:
+                            col_of[key] = names.index(alias)
+                            break
+                if "fin" not in col_of or "subject" not in col_of:
+                    raise ValueError("Başlıq sətrində 'Fin kod' və 'Fənn' sütunları tapılmadı.")
+                continue
+
+            def cell(key):
+                i = col_of.get(key)
+                return cells[i] if i is not None and i < len(cells) else ""
+
+            rows.append({
+                "row_no": row_no,
+                "fin": cell("fin").upper(),
+                "subject": cell("subject"),
+                "semester": cell("semester"),
+                "kind": cell("kind"),
+            })
+        if col_of is None:
+            raise ValueError("Fayl boşdur.")
+        return rows
+    finally:
+        wb.close()
+
+
+def plan_bulk_rows(rows, members_by_fin, season, subjects_for):
+    """Excel sətirlərini yoxlayır, heç nə yazmır.
+    members_by_fin: yalnız bu tyutorun tələbələri (FIN -> member).
+    subjects_for(specialty_code): həmin ixtisasın fənn siyahısı."""
+    season_k = season_key(season)
+
+    active_keys = set()
+    active_25 = defaultdict(int)
+    for fin, m in members_by_fin.items():
+        for a in m["apps"]:
+            if a["status"] == STATUS_CANCELLED:
+                continue
+            active_keys.add((fin, _norm(a["subject"]), _norm(a["semester"])))
+            if app_kind(a) == KIND_25:
+                active_25[fin] += 1
+
+    seen_in_file = set()
+    new_25 = defaultdict(int)
+    plan = []
+    for r in rows:
+        item = {
+            "row_no": r["row_no"], "fin": r["fin"], "name": "", "subject": r["subject"],
+            "semester": r["semester"], "kind": "", "credits": "",
+            "ok": False, "problem": "", "student": None,
+        }
+        plan.append(item)
+
+        if not r["fin"]:
+            item["problem"] = "FIN kodu boşdur"
+            continue
+        member = members_by_fin.get(r["fin"])
+        if member is None:
+            item["problem"] = "Bu FIN sizin tələbə siyahınızda yoxdur"
+            continue
+
+        student = member["student"]
+        item["name"] = student["name"]
+        kind = parse_kind(r["kind"])
+        if kind is None:
+            item["problem"] = "Növ tanınmadı (25% və ya Gəlmədi yazın)"
+            continue
+        item["kind"] = kind
+
+        if not r["subject"]:
+            item["problem"] = "Fənn boşdur"
+            continue
+        if r["semester"] and season_key(r["semester"]) != season_k:
+            item["problem"] = "Fənn açıq semestrə aid deyil"
+            continue
+
+        subj = next(
+            (
+                s for s in subjects_for(student["specialty_code"])
+                if season_key(s["semester"]) == season_k
+                and _norm(s["subject"]) == _norm(r["subject"])
+                and (not r["semester"] or _norm(s["semester"]) == _norm(r["semester"]))
+            ),
+            None,
+        )
+        if subj is None:
+            item["problem"] = "Bu fənn tələbənin ixtisasında açıq semestr üçün tapılmadı"
+            continue
+
+        item["subject"], item["semester"], item["credits"] = subj["subject"], subj["semester"], subj["credits"]
+        key = (r["fin"], _norm(subj["subject"]), _norm(subj["semester"]))
+        if key in seen_in_file:
+            item["problem"] = "Faylda eyni tələbə və fənn təkrar yazılıb"
+            continue
+        if key in active_keys:
+            item["problem"] = "Bu fənn üzrə aktiv müraciət artıq var"
+            continue
+        if kind == KIND_25:
+            if active_25[r["fin"]] + new_25[r["fin"]] >= MAX_SUBJECTS:
+                item["problem"] = f"25% limiti ({MAX_SUBJECTS} fən) dolub"
+                continue
+            new_25[r["fin"]] += 1
+
+        seen_in_file.add(key)
+        item["ok"] = True
+        item["student"] = student
+    return plan
+
+
+def bulk_records(ok_items, now):
+    """Tutor müraciətləri ilə eyni sətir formatı. Eyni tələbənin eyni növ sətirləri bir ödəniş kimi görünür."""
+    date_text = now.strftime("%d.%m.%Y %H:%M:%S")
+    records = []
+    for it in ok_items:
+        s = it["student"]
+        records.append({
+            "date": date_text,
+            "fin": s["fin"],
+            "name": s["name"],
+            "specialty": s["specialty"],
+            "course": s["course"],
+            "group": s["group"],
+            "division": s["language"],
+            "payment_form": s["payment_form"],
+            "kind": it["kind"],
+            "subject": it["subject"],
+            "semester": it["semester"],
+            "credits": it["credits"],
+            "exam_date": "",
+            "entry_score": "",
+            "exam_score": "",
+            "result": "",
+            "status": STATUS_RECEIVED,
+        })
+    return records
+
+
+def build_template_xlsx():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Müraciətlər"
+    ws.append(["Fin kod", "Fənn", "Semestr", "25% or Gəlmədi"])
+    ws.append(["FİN-KODU", "Fənnin tam adı", "payız-1", "25%"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def tutor_excel_mode(roster, tutor):
+    st.markdown('<div class="section">Excel ilə toplu müraciət</div>', unsafe_allow_html=True)
+
+    if season_key(tutor["season"]) == "":
+        st.info("Açıq semestr təyin edilməyib. Tutorlar cədvəlində 'Semestr' xanasını doldurun.")
+        return
+    if openpyxl is None:
+        st.error(
+            "Excel oxumaq üçün 'openpyxl' lazımdır. Layihənin requirements.txt faylına "
+            "'openpyxl' yazın və tətbiqi yenidən başladın."
+        )
+        return
+
+    st.markdown(
+        '<div class="card"><div class="card-title">Faylın formatı</div>'
+        '<div class="card-meta">Başlıq sətrində <b>Fin kod</b> və <b>Fənn</b> mütləqdir. '
+        '<b>Semestr</b> boş olarsa açıq semestr götürülür. <b>25% or Gəlmədi</b> boş olarsa 25% sayılır.</div>'
+        '<div class="card-meta">Hər sətir bir tələbənin bir fənni üzrə ayrı müraciətdir. '
+        'Yalnız sizin tələbə siyahınızdakı FIN kodları qəbul olunur.</div></div>',
+        unsafe_allow_html=True,
+    )
+    st.download_button(
+        "Nümunə Excel faylını yüklə",
+        build_template_xlsx(),
+        file_name="muraciet_numune.xlsx",
+        mime=XLSX_MIME,
+        key="t_xlsx_template",
+    )
+
+    upload = st.file_uploader("Excel faylı (.xlsx)", type=["xlsx"], key="t_xlsx_file")
+    if upload is None:
+        st.caption("Faylı yüklədikdən sonra hər sətir yoxlanılır. Müraciətlər yalnız 'yarat' düyməsinə basdıqda yazılır.")
+        return
+
+    try:
+        rows = read_excel_rows(upload.getvalue())
+    except Exception as e:
+        st.error(f"Fayl oxunmadı: {e}")
+        return
+    if not rows:
+        st.warning("Faylda müraciət sətri yoxdur.")
+        return
+
+    subject_cache = {}
+
+    def subjects_for(code):
+        if code not in subject_cache:
+            subject_cache[code] = db.list_subjects(code)
+        return subject_cache[code]
+
+    members_by_fin = {m["student"]["fin"].upper(): m for ms in roster.values() for m in ms}
+    plan = plan_bulk_rows(rows, members_by_fin, tutor["season"], subjects_for)
+    ok_items = [p for p in plan if p["ok"]]
+    bad_count = len(plan) - len(ok_items)
+
+    st.markdown(
+        f'<span class="pill pill-ok">Hazırdır: {len(ok_items)}</span> '
+        f'<span class="pill pill-bad">Xətalı: {bad_count}</span>',
+        unsafe_allow_html=True,
+    )
+    st.dataframe(
+        [
+            {
+                "Sətir": p["row_no"],
+                "FIN": p["fin"],
+                "Tələbə": p["name"],
+                "Fənn": p["subject"],
+                "Semestr": p["semester"],
+                "Növ": p["kind"],
+                "Vəziyyət": "hazırdır" if p["ok"] else p["problem"],
+            }
+            for p in plan
+        ],
+        hide_index=True,
+    )
+
+    if not ok_items:
+        st.error("Yaradılacaq heç bir sətir yoxdur. Xətaları düzəldib faylı yenidən yükləyin.")
+        return
+
+    if st.button(f"{len(ok_items)} müraciəti yarat", type="primary", key="t_xlsx_write"):
+        try:
+            db.create_applications(
+                bulk_records(ok_items, datetime.now(BAKU)),
+                receipt_bytes=None,
+                receipt_name=None,
+            )
+        except Exception as e:
+            st.error("Müraciətlər saxlanılmadı. Səbəb:")
+            st.code(f"{type(e).__name__}: {str(e)[:800]}")
+            return
+        st.session_state["flash"] = f"Excel-dən {len(ok_items)} müraciət yaradıldı."
+        st.rerun()
+
+
 def tutor_page(tutor_name):
     tutor = find_tutor(tutor_name)
     if tutor is None:
@@ -1734,8 +2058,10 @@ def tutor_page(tutor_name):
         tutor_groups_mode(roster, tutor)
     elif mode == TUTOR_MODES[1]:
         tutor_group_pick_mode(roster, tutor)
-    else:
+    elif mode == TUTOR_MODES[2]:
         tutor_fin_mode(roster, tutor)
+    else:
+        tutor_excel_mode(roster, tutor)
 
 # ---------- Əsas axın ----------
 
