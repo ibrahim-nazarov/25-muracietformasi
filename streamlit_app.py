@@ -37,7 +37,7 @@ STATUS_APPROVED = "Müraciətiniz təsdiq edildi"
 STATUS_CANCELLED = "Müraciətiniz ləğv edildi"
 STATUSES = [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED]
 
-# Tutor tərəfi: yalnız irəli keçid. Cari status və ondan sonrakılar göstərilir.
+# Tyutor tərəfi: yalnız irəli keçid. Cari status və ondan sonrakılar göstərilir.
 # Təsdiqlənmiş müraciət dəyişmir, ləğv edilmiş müraciət də dəyişmir.
 STATUS_FLOW = {
     STATUS_RECEIVED: [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED, STATUS_CANCELLED],
@@ -56,7 +56,7 @@ STUDENT_STATUS_CLASS = {
 PROGRESS_STEPS = [STATUS_RECEIVED, STATUS_REVIEW, STATUS_APPROVED]
 PROGRESS_LABELS = ["Qəbul", "Baxılır", "Təsdiq"]
 
-# Tutor tərəfi: rəng nişanı (status_kind üzrə)
+# Tyutor tərəfi: rəng nişanı (status_kind üzrə)
 KIND_EMOJI = {"ok": "🟢", "wait": "🟡", "bad": "🔴"}
 
 SEASONS = ["Payız", "Yaz"]
@@ -177,7 +177,7 @@ html, body, .stApp { font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; }
 .reg-banner-sub { color: #FBBF24 !important; font-size: 18px; font-weight: 800; margin: 0; letter-spacing: 1px; text-shadow: 0px 2px 4px rgba(0,0,0,0.2); }
 @media (max-width: 640px) { .reg-banner { padding: 25px 12px; } .reg-banner-icon { font-size: 40px; } .reg-banner-title { font-size: 20px; } }
 
-/* Tutor girişi: rəsmi sənəd görünüşü (referans ex-paper) */
+/* Tyutor girişi: rəsmi sənəd görünüşü (referans ex-paper) */
 .ex-paper { position: relative; background: #FFFFFF; color: #1E1B4B; border: 1px solid #C4B5FD; outline: 3px double #6D28D9; outline-offset: -9px; border-radius: 6px; padding: 30px 26px 20px 26px; margin-bottom: 18px; text-align: center; box-shadow: 0 12px 28px rgba(76,29,149,.20); font-family: 'Noto Serif', 'Playfair Display', 'DejaVu Serif', Georgia, serif; }
 .ex-paper-org { font-size: 13.5px; letter-spacing: 2.2px; font-weight: 800; color: #4C1D95 !important; }
 .ex-paper-fac { font-size: 11.5px; letter-spacing: 1px; font-weight: 600; color: #6D28D9 !important; margin-top: 3px; }
@@ -313,7 +313,7 @@ def status_pill(status):
 
 
 def status_badge(status):
-    """Tutor tərəfi: yaşıl (təsdiq), sarı (gözləyir), qırmızı (ləğv)."""
+    """Tyutor tərəfi: yaşıl (təsdiq), sarı (gözləyir), qırmızı (ləğv)."""
     return f'<span class="pill pill-{status_kind(status)}">{esc(status) or "Status yoxdur"}</span>'
 
 
@@ -571,7 +571,7 @@ def banner_html():
 
 
 def ex_paper_header(greet, sub, role_label):
-    """Tutor girişinin rəsmi sənəd başlığı (referans portalın üslubu). Mətn yalnız başlıq və salamlamadır."""
+    """Tyutor girişinin rəsmi sənəd başlığı (referans portalın üslubu). Mətn yalnız başlıq və salamlamadır."""
     now = datetime.now(BAKU)
     doc_no = f"QR-{now:%Y%m%d}"
     st.markdown(
@@ -580,7 +580,7 @@ def ex_paper_header(greet, sub, role_label):
         '<div class="ex-paper-fac">MÜRACİƏT PORTALI</div>'
         '<div class="ex-paper-seal">🎓</div>'
         '<div class="ex-paper-title">SİSTEMƏ GİRİŞ</div>'
-        '<div class="ex-paper-kind">TUTOR</div>'
+        '<div class="ex-paper-kind">TYUTOR</div>'
         '<div class="ex-paper-rule"></div>'
         f'<div class="ex-paper-greet">{esc(greet)}</div>'
         f'<div class="ex-paper-sub">{esc(sub)}</div>'
@@ -593,7 +593,7 @@ def ex_paper_header(greet, sub, role_label):
 
 PW_SHOW_TXT = "👁️ Şifrəni göstər"
 _PW_INPUT_KEYS = ("login_pw_in", "tutor_pw_in")
-_PW_LABELS = ("Şifrə", "Tutor kodu")
+_PW_LABELS = ("Şifrə", "Tyutor kodu")
 
 
 def _pw_selector():
@@ -630,11 +630,6 @@ def render_pw_reveal(chk_key):
     </script>""" % json.dumps(_pw_selector())
     components.html(js, height=0, width=0)
     return show
-
-
-def set_login_view(view):
-    st.session_state["login_view"] = view
-    st.session_state["login_msg"] = None
 
 
 def handle_student_login(fin_raw, pw_raw):
@@ -697,7 +692,7 @@ def student_login_panel():
 
     if not status["is_open"]:
         if status["until"] is None:
-            title, text = "Müraciət tarixi təyin edilməyib", "Tutorunuz hələ müraciət bitmə tarixi qoymayıb."
+            title, text = "Müraciət tarixi təyin edilməyib", "Tyutorunuz hələ müraciət bitmə tarixi qoymayıb."
         else:
             title, text = "Müraciət qəbulu dayandırılmışdır", f"Bitmə tarixi: {fmt_dt(status['until'])}"
         st.markdown(notice_html(title, text, "closed"), unsafe_allow_html=True)
@@ -718,38 +713,30 @@ def student_login_panel():
 
 
 def tutor_login_panel():
-    ex_paper_header("Tutor girişi", "Tutor kodunuzu daxil edin", "Giriş səhifəsi")
+    ex_paper_header("Tyutor girişi", "Tyutor kodunuzu daxil edin", "Giriş səhifəsi")
     render_pw_reveal("tutor_pw_show")
     with st.form("tutor_login_form"):
-        code = st.text_input("Tutor kodu", key="tutor_pw_in", placeholder="Tutor kodunuzu daxil edin")
+        code = st.text_input("Tyutor kodu", key="tutor_pw_in", placeholder="Tyutor kodunuzu daxil edin")
         ok = st.form_submit_button("🔐 Daxil ol", type="primary", use_container_width=True)
     if ok:
         name = check_tutor_login(code)
         if name:
             st.session_state.update(role="tutor", tutor_name=name)
             st.rerun()
-        st.error("❌ Tutor kodu yanlışdır!")
+        st.error("❌ Tyutor kodu yanlışdır!")
 
 
 def login_page():
+    # Tyutor girişi sol yuxarıda açılan pəncərədədir: defolt olaraq bağlıdır, klik edəndə açılır
+    left, _ = st.columns([1, 3])
+    with left:
+        with st.popover("🔐 Tyutor girişi", use_container_width=True):
+            tutor_login_panel()
+
     st.markdown(banner_html(), unsafe_allow_html=True)
-    view = st.session_state.get("login_view", "student")
     _, mid, _ = st.columns([1, 1.6, 1])
     with mid:
-        c1, c2 = st.columns(2)
-        c1.button(
-            "🎓 Tələbə girişi", key="to_student", on_click=set_login_view, args=("student",),
-            type="primary" if view == "student" else "secondary", use_container_width=True,
-        )
-        c2.button(
-            "👩‍🏫 Tutor girişi", key="to_tutor", on_click=set_login_view, args=("tutor",),
-            type="primary" if view == "tutor" else "secondary", use_container_width=True,
-        )
-        st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
-        if view == "tutor":
-            tutor_login_panel()
-        else:
-            student_login_panel()
+        student_login_panel()
 
 
 # ---------- Tələbə ----------
@@ -759,13 +746,13 @@ def apply_form(student, tutor):
     deadline = tutor["deadline"] if tutor else None
 
     if deadline is None:
-        st.info("Tutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil.")
+        st.info("Tyutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil.")
         return
     if datetime.now(BAKU) >= deadline:
         st.info("Müraciət tarixi bitmişdir.")
         return
     if season_key(season) == "":
-        st.info("Tutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil.")
+        st.info("Tyutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil.")
         return
 
     application_form(student, season, "apply_form", deadline, True, False)
@@ -783,7 +770,7 @@ def student_app_card(a):
 
 @st.fragment(run_every=LIVE_REFRESH_SECONDS)
 def my_applications(fin):
-    """Tutor statusu dəyişəndə bu hissə avtomatik yenilənir — səhifəni refresh etmək lazım deyil."""
+    """Tyutor statusu dəyişəndə bu hissə avtomatik yenilənir — səhifəni refresh etmək lazım deyil."""
     apps = db.list_applications(fin=fin)
     active = [a for a in apps if a["status"] != STATUS_CANCELLED]
     active_25 = [a for a in active if app_kind(a) == KIND_25]
@@ -844,7 +831,7 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
     active = [a for a in apps if a["status"] != STATUS_CANCELLED]
     remaining_25 = MAX_SUBJECTS - sum(1 for a in active if app_kind(a) == KIND_25)
 
-    # Tutor tələbə adından həm 25%, həm də Gəlmədi növ müraciət yarada bilər. Tələbə yalnız 25% edir.
+    # Tyutor tələbə adından həm 25%, həm də Gəlmədi növ müraciət yarada bilər. Tələbə yalnız 25% edir.
     if by_tutor:
         kind = st.radio(
             "Müraciətin növü",
@@ -876,9 +863,9 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         return f"{s['subject']} · {s['semester']} · {s['credits']} kredit"
 
     if by_tutor:
-        tail = '<span class="pill pill-neutral">Tutor tərəfindən · tarix məhdudiyyəti yoxdur</span>'
+        tail = '<span class="pill pill-neutral">Tyutor tərəfindən · tarix məhdudiyyəti yoxdur</span>'
         upload_label = "Ödənişin qəbzi (istəyə bağlı)"
-        upload_help = "Boş buraxsanız, müraciət 'Tutor tərəfindən qəbz yüklənmədi' kimi qeyd olunacaq."
+        upload_help = "Boş buraxsanız, müraciət 'Tyutor tərəfindən qəbz yüklənmədi' kimi qeyd olunacaq."
     else:
         tail = '<span class="pill pill-ok">Müraciət açıqdır</span>'   # tələbəyə vaxt göstərilmir
         upload_label = "Ödənişin qəbzi (PDF, JPG və ya PNG)"
@@ -1010,7 +997,7 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
     st.rerun()
 
 
-# ---------- Tutor: naviqasiya ----------
+# ---------- Tyutor: naviqasiya ----------
 
 def open_group(group):
     st.session_state["t_group"] = group
@@ -1090,10 +1077,10 @@ def tutor_info_cards(tutor):
     )
 
 
-# ---------- Tutor: müraciət yaratma və parol ----------
+# ---------- Tyutor: müraciət yaratma və parol ----------
 
 def tutor_apply_form(student, tutor):
-    """Tutor tələbə adından müraciət yaradır. Tarix məhdudiyyəti yoxdur, qəbz istəyə bağlıdır."""
+    """Tyutor tələbə adından müraciət yaradır. Tarix məhdudiyyəti yoxdur, qəbz istəyə bağlıdır."""
     season = tutor["season"]
     if season_key(season) == "":
         st.info("Açıq semestr təyin edilməyib. Tutorlar cədvəlində 'Semestr' xanasını doldurun.")
@@ -1150,7 +1137,7 @@ def password_block(student):
             st.rerun()
 
 
-# ---------- Tutor: ödəniş kartları və müraciət pəncərələri ----------
+# ---------- Tyutor: ödəniş kartları və müraciət pəncərələri ----------
 
 def payment_header_html(n, items, date_text, receipt):
     tag = (
@@ -1347,10 +1334,10 @@ def application_panels(student_fin, apps):
                 if receipt:
                     receipt_panel(receipt, key=pay_key)
                 else:
-                    st.warning("Tutor tərəfindən qəbz yüklənmədi.")
+                    st.warning("Tyutor tərəfindən qəbz yüklənmədi.")
 
 
-# ---------- Tutor: tələbə paneli ----------
+# ---------- Tyutor: tələbə paneli ----------
 
 def student_detail(member, tutor, back_label=None, back_cb=None):
     """Tələbənin tam paneli: ödənişlər (qəbzlə birlikdə), yeni müraciət, parol."""
@@ -1488,7 +1475,7 @@ def tutor_groups_mode(roster, tutor):
 
 
 def tutor_group_pick_mode(roster, tutor):
-    """Tutor qrup nömrəsini yazır, həmin qrupdakı tələbələr arasından seçir (müraciəti olmayanlar da daxil)."""
+    """Tyutor qrup nömrəsini yazır, həmin qrupdakı tələbələr arasından seçir (müraciəti olmayanlar da daxil)."""
     st.markdown('<div class="section">Qrup nömrəsi ilə tələbə seçimi</div>', unsafe_allow_html=True)
     with st.form("t_group_search"):
         g_in = st.text_input("Qrup nömrəsi", placeholder="Məsələn: 101")
@@ -1571,10 +1558,10 @@ def tutor_fin_mode(roster, tutor):
 def tutor_page(tutor_name):
     tutor = find_tutor(tutor_name)
     if tutor is None:
-        st.error("Tutor məlumatı tapılmadı. Tutorlar cədvəlini yoxlayın.")
+        st.error("Tyutor məlumatı tapılmadı. Tutorlar cədvəlini yoxlayın.")
         return
 
-    topbar("Tutor paneli", tutor_name, "Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri")
+    topbar("Tyutor paneli", tutor_name, "Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri")
 
     flash = st.session_state.pop("flash", None)
     if flash:
