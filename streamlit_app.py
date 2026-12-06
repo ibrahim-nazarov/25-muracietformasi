@@ -1480,9 +1480,9 @@ def _wk(name, row):
     return f"{name}_{row}_{st.session_state.get(f'ver_{row}', 0)}"
 
 
-def code_selection(row, entry_text, exam_cell_text):
-    """Seçilmiş xüsusi hal: ən çox bir kod. Giriş balı yazılıbsa seçim boşdur (bir-birini bloklayır)."""
-    if str(entry_text or "").strip():
+def code_selection(row, exam_text, exam_cell_text):
+    """Seçilmiş xüsusi hal: ən çox bir kod. İmtahan balı yazılıbsa seçim boşdur (bir-birini bloklayır)."""
+    if str(exam_text or "").strip():
         return []
     default = (codes_from_cell(exam_cell_text) or [""])[0]
     value = st.session_state.get(_wk("code", row), default)
@@ -1502,8 +1502,9 @@ def save_application(app):
         entry = to_number(entry_text)
         if entry_text and entry is None:
             errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
-        codes = code_selection(row, entry_text, app.get("exam_score"))
-        exam_cell, exam_error = build_exam_cell(codes, st.session_state.get(_wk("exam", row), ""))
+        exam_text = str(st.session_state.get(_wk("exam", row), "") or "")
+        codes = code_selection(row, exam_text, app.get("exam_score"))
+        exam_cell, exam_error = build_exam_cell(codes, exam_text)
         if exam_error:
             errors.append(exam_error)
         if not errors:
@@ -1538,10 +1539,10 @@ def application_editor(app):
 
     st.markdown(status_summary_html(app), unsafe_allow_html=True)
 
-    entry_now_text = str(st.session_state.get(_wk("entry", row), app["entry_score"]) or "").strip()
-    codes_now = code_selection(row, entry_now_text, app.get("exam_score"))
     _, exam_default = exam_facts(app.get("exam_score"))
-    cell_code = "" if entry_now_text else (codes_from_cell(app.get("exam_score")) or [""])[0]
+    exam_now_text = str(st.session_state.get(_wk("exam", row), fmt_number(exam_default)) or "").strip()
+    codes_now = code_selection(row, exam_now_text, app.get("exam_score"))
+    cell_code = "" if exam_now_text else (codes_from_cell(app.get("exam_score")) or [""])[0]
     code_index = CODE_CHOICES.index(cell_code) if cell_code in CODE_CHOICES else 0
 
     c1, c2 = st.columns(2)
@@ -1549,10 +1550,10 @@ def application_editor(app):
         "Giriş balı",
         value=app["entry_score"],
         key=_wk("entry", row),
-        disabled=(not approved) or bool(codes_now),
+        disabled=not approved,
         on_change=save_application,
         args=(app,),
-        help="Yazıb Enter basın və ya başqa xanaya keçin. Gəlmədi və ya i/q pozub seçilibsə bu xana bağlanır.",
+        help="Yazıb Enter basın və ya başqa xanaya keçin.",
     )
     c2.text_input(
         "İmtahanda topladığı bal",
@@ -1569,16 +1570,16 @@ def application_editor(app):
         index=code_index,
         key=_wk("code", row),
         format_func=lambda v: v or "Seçilməyib",
-        disabled=(not approved) or bool(entry_now_text),
+        disabled=(not approved) or bool(exam_now_text),
         on_change=save_application,
         args=(app,),
-        help="Yalnız biri seçilə bilər. Giriş balı yazılıbsa bu seçim bağlanır.",
+        help="Yalnız biri seçilə bilər. İmtahan balı yazılıbsa bu seçim bağlanır.",
     )
 
     if not approved:
         st.caption("Giriş və imtahan balı yalnız təsdiqlənmiş müraciətdə yazılır.")
     else:
-        st.caption("Gəlmədi və ya i/q pozub yalnız biri seçilə bilər. Seçilibsə giriş balı bağlanır; giriş balı yazılıbsa bu seçim bağlanır.")
+        st.caption("Gəlmədi və ya i/q pozub yalnız biri seçilə bilər. Seçilibsə imtahan balı bağlanır; imtahan balı yazılıbsa bu seçim bağlanır.")
         entry_now = to_number(st.session_state.get(_wk("entry", row), app["entry_score"]))
         exam_text_now = st.session_state.get(_wk("exam", row), fmt_number(exam_default))
         cell_now, _ = build_exam_cell(codes_now, exam_text_now)
