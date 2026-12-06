@@ -1506,11 +1506,57 @@ def score_notice_dialog(message):
     st.markdown(message)
 
 
+NOTICE_CSS = """<style>
+div[role="dialog"], [data-testid="stDialog"] [role="dialog"] {
+  background: #FFFFFF !important; border-radius: 18px !important; border-top: 6px solid #DC2626 !important;
+}
+div[role="dialog"] *, [data-testid="stDialog"] * { color: #111827 !important; -webkit-text-fill-color: #111827 !important; }
+div[role="dialog"] h1, div[role="dialog"] h2, div[role="dialog"] h3,
+[data-testid="stDialog"] h1, [data-testid="stDialog"] h2, [data-testid="stDialog"] h3 {
+  color: #B91C1C !important; -webkit-text-fill-color: #B91C1C !important; font-weight: 800 !important; font-size: 22px !important;
+}
+div[role="dialog"] p, [data-testid="stDialog"] p { font-size: 17px !important; line-height: 1.7 !important; font-weight: 500 !important; }
+</style>"""
+
+RAIN_JS = """<script>
+(function () {
+  var doc;
+  try { doc = window.parent.document; } catch (e) { return; }
+  var old = doc.getElementById('imt-rain');
+  if (old) { old.remove(); }
+  var box = doc.createElement('div');
+  box.id = 'imt-rain';
+  box.style.cssText = 'position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1000049;';
+  var css = doc.createElement('style');
+  css.textContent = '@keyframes imtFall{0%{transform:translateY(-12vh) rotate(0deg);opacity:1}'
+    + '100%{transform:translateY(112vh) rotate(300deg);opacity:.85}}'
+    + '.imt-drop{position:absolute;top:0;font-size:28px;line-height:1;animation:imtFall linear 1 forwards;}';
+  box.appendChild(css);
+  for (var i = 0; i < 46; i++) {
+    var d = doc.createElement('span');
+    d.className = 'imt-drop';
+    d.textContent = (i % 3 === 0) ? '❗' : '🚨';
+    d.style.left = (Math.random() * 100) + 'vw';
+    d.style.animationDuration = (2.2 + Math.random() * 2.2) + 's';
+    d.style.animationDelay = (Math.random() * 1.8) + 's';
+    box.appendChild(d);
+  }
+  doc.body.appendChild(box);
+  var t = doc.createElement('script');
+  t.textContent = "setTimeout(function(){var b=document.getElementById('imt-rain');if(b){b.remove();}},6500);";
+  doc.body.appendChild(t);
+  t.remove();
+})();
+</script>"""
+
+
 def show_score_notice():
-    """Bildiriş yalnız bir dəfə açılır. X ilə bağlananda səhifə yenidən yüklənmir, iş yerində qalır."""
+    """Bildiriş yalnız bir dəfə açılır: ağ kart, qırmızı yağış və X ilə bağlanma. Səhifə yenidən yüklənmir."""
     message = st.session_state.pop("score_notice", None)
     if message:
+        st.markdown(NOTICE_CSS, unsafe_allow_html=True)
         score_notice_dialog(message)
+        components.html(RAIN_JS, height=0)
 
 
 def save_application(app):
