@@ -1492,11 +1492,25 @@ def code_selection(row, exam_text, exam_cell_text):
 
 
 def score_range_error(field, typed):
-    """Bal 0–50 aralığından kənardırsa: tutorun adı, yazdığı rəqəm və hansı xananın səhv olduğu."""
+    """Bal 50-dən yuxarıdırsa: qaydanı, yazılan rəqəmi və nəticənin saxlanılmadığını bildirən mətn."""
     tutor = st.session_state.get("tutor_name") or ""
     greet = f"Hörmətli {tutor}, " if tutor else ""
-    return (f"{greet}{field} 0-dan {MAX_SCORE}-yə qədər (daxil olmaqla) ola bilər. "
-            f"Siz {typed} yazmısınız, bu bal saxlanılmadı.")
+    return (f"{greet}universitetin müəyyən edilmiş qaydalarına əsasən, {field} maksimum {MAX_SCORE} ola bilər. "
+            f"{MAX_SCORE} baldan yuxarı nəticənin daxil edilməsinə icazə verilmir. "
+            f"Tərəfinizdən {typed} bal qeyd edildiyi üçün həmin nəticə sistemdə saxlanılmamışdır. "
+            "Xahiş edirik, balı müvafiq qaydalara uyğun olaraq yenidən daxil edəsiniz.")
+
+
+@st.dialog("⚠️ Xəbərdarlıq")
+def score_notice_dialog(message):
+    st.markdown(message)
+
+
+def show_score_notice():
+    """Bildiriş yalnız bir dəfə açılır. X ilə bağlananda səhifə yenidən yüklənmir, iş yerində qalır."""
+    message = st.session_state.pop("score_notice", None)
+    if message:
+        score_notice_dialog(message)
 
 
 def save_application(app):
@@ -1505,6 +1519,7 @@ def save_application(app):
     row = app["row"]
     app = db.with_pending(app)
     errors = []
+    notices = []
     desired = {}
 
     if app["status"] == STATUS_APPROVED:
@@ -1513,7 +1528,7 @@ def save_application(app):
         if entry_text and entry is None:
             errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
         if entry is not None and not (0 <= entry <= MAX_SCORE):
-            errors.append(score_range_error("giriş balı", entry_text))
+            notices.append(score_range_error("giriş balı", entry_text))
         exam_text = str(st.session_state.get(_wk("exam", row), "") or "")
         codes = code_selection(row, exam_text, app.get("exam_score"))
         exam_cell, exam_error = build_exam_cell(codes, exam_text)
@@ -1522,8 +1537,8 @@ def save_application(app):
         if not codes and not exam_error:
             exam_number = to_number(exam_text)
             if exam_number is not None and not (0 <= exam_number <= MAX_SCORE):
-                errors.append(score_range_error("imtahan balı", exam_text.strip()))
-        if not errors:
+                notices.append(score_range_error("imtahan balı", exam_text.strip()))
+        if not errors and not notices:
             flags, exam = exam_facts(exam_cell)
             result, note = evaluate_exam(entry, exam, flags)
             desired = {"entry_score": fmt_number(entry), "exam_score": exam_cell,
@@ -1532,8 +1547,11 @@ def save_application(app):
     new_status = st.session_state.get(_wk("status", row), app["status"])
     if new_status not in allowed_statuses(app["status"]):
         errors.append("Bu statusa keçid mümkün deyil.")
-    if errors:
-        st.session_state[f"err_{row}"] = " ".join(errors)
+    if notices:
+        st.session_state["score_notice"] = " ".join(notices)
+    if errors or notices:
+        if errors:
+            st.session_state[f"err_{row}"] = " ".join(errors)
         st.session_state[f"ver_{row}"] = st.session_state.get(f"ver_{row}", 0) + 1   # xanalar saxlanmış dəyərə qayıtsın
         return
 
@@ -2124,6 +2142,7 @@ def main():
         st.error("Tətbiq köhnə sheets.py ilə işləyir. Yeni sheets.py faylını yükləyin və tətbiqi yenidən başladın.")
         return
 
+    show_score_notice()
     if st.session_state.get("role") is None:
         login_page()
         return
