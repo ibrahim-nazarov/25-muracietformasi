@@ -670,6 +670,7 @@ def grade_for(total):
 
 def evaluate_exam(entry, exam, flags):
     """Nəticə və İmtahan qeydi. entry, exam: rəqəm və ya None. flags: exam_facts-dən kodlar.
+    Gəlmədi və ya i/q pozub: giriş balı varsa 'giriş/F', yoxdursa 'F'. Kəsildi: 'F'.
     Cəm bonusla dəyişmir: cəm 50 olduqda nəticə 50/F qalır, bağışlanma yalnız qeydə yazılır.
     Keçdi yalnız cəm 51 və yuxarı olduqda (E–A), kod və kəsilmə yoxdursa."""
     cut = exam is not None and exam < PASS_MIN_EXAM
@@ -679,9 +680,9 @@ def evaluate_exam(entry, exam, flags):
     auto = ([NOTE_CUT] if cut else []) + ([NOTE_PARDON] if pardon else []) + ([NOTE_PASS] if passed else [])
     note = NOTE_SEP.join(list(flags) + auto)
 
-    if NOTE_ABSENT in flags and NOTE_VIOLATION in flags:
+    if flags:
         result = (fmt_number(entry) + "/F") if entry is not None else "F"
-    elif flags or cut:
+    elif cut:
         result = "F"
     elif total is not None:
         result = f"{fmt_number(total)}/{grade_for(total)}"
@@ -1930,8 +1931,8 @@ def excel_formulas(r, col):
     passed = f"IF({ok},IF(AND(NOT({flagged}),NOT({cut}),{total}>=51),1,0),0)"
     grade = (f'IF({total}>=91,"A",IF({total}>=81,"B",IF({total}>=71,"C",'
              f'IF({total}>=61,"D",IF({total}>=51,"E","F")))))')
-    result = (f'=IF(AND({absent},{viol}),IF(ISNUMBER({M}),{M}&"/F","F"),'
-              f'IF(OR({flagged},{cut}),"F",IF({ok},{total}&"/"&{grade},"")))')
+    result = (f'=IF({flagged},IF(ISNUMBER({M}),{M}&"/F","F"),'
+              f'IF({cut},"F",IF({ok},{total}&"/"&{grade},"")))')
     note = (f'=MID(IF({absent},"{NOTE_SEP}{NOTE_ABSENT}","")'
             f'&IF({viol},"{NOTE_SEP}{NOTE_VIOLATION}","")'
             f'&IF({cut},"{NOTE_SEP}{NOTE_CUT}","")'
