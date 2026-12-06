@@ -618,11 +618,13 @@ def fmt_number(value):
 NOTE_ABSENT = "Gəlmədi"              # imtahana gəlməyib
 NOTE_VIOLATION = "i/q pozub"         # intizam (i/q) pozuntusu
 NOTE_CUT = "Kəsildi"                 # imtahan balı 17-dən aşağıdır
-NOTE_PARDON = "1 bal bağışlanma"     # giriş + imtahan = 50 və imtahan ≥ 17 (yalnız qiymət veriləndə)
+NOTE_PARDON = "1 bal bağışlanma"     # giriş + imtahan = 50 və imtahan ≥ 17 (yalnız qeyd; nəticə dəyişmir)
+NOTE_PASS = "Keçdi"                  # cəm 51 və yuxarı (E–A) və kəsilmə/kod yoxdur
 NOTE_SEP = " · "
 PASS_MIN_EXAM = 17
 GRADE_BANDS = [(91, "A"), (81, "B"), (71, "C"), (61, "D"), (51, "E")]
 CODE_OPTIONS = [NOTE_ABSENT, NOTE_VIOLATION]
+CODE_CHOICES = [""] + CODE_OPTIONS   # boş = heç biri; eyni anda yalnız biri seçilir
 
 
 def exam_facts(cell):
@@ -667,19 +669,21 @@ def grade_for(total):
 
 
 def evaluate_exam(entry, exam, flags):
-    """Nəticə və İmtahan qeydi. entry, exam: rəqəm və ya None. flags: exam_facts-dən kodlar."""
+    """Nəticə və İmtahan qeydi. entry, exam: rəqəm və ya None. flags: exam_facts-dən kodlar.
+    Cəm bonusla dəyişmir: cəm 50 olduqda nəticə 50/F qalır, bağışlanma yalnız qeydə yazılır.
+    Keçdi yalnız cəm 51 və yuxarı olduqda (E–A), kod və kəsilmə yoxdursa."""
     cut = exam is not None and exam < PASS_MIN_EXAM
-    pardon = (not flags and not cut and entry is not None and exam is not None
-              and round(entry + exam, 6) == 50)
-    auto = ([NOTE_CUT] if cut else []) + ([NOTE_PARDON] if pardon else [])
+    total = round(entry + exam, 6) if (entry is not None and exam is not None) else None
+    pardon = (not flags and not cut and total == 50)
+    passed = (not flags and not cut and total is not None and total >= 51)
+    auto = ([NOTE_CUT] if cut else []) + ([NOTE_PARDON] if pardon else []) + ([NOTE_PASS] if passed else [])
     note = NOTE_SEP.join(list(flags) + auto)
 
     if NOTE_ABSENT in flags and NOTE_VIOLATION in flags:
         result = (fmt_number(entry) + "/F") if entry is not None else "F"
     elif flags or cut:
         result = "F"
-    elif entry is not None and exam is not None:
-        total = round(entry + exam + (1 if pardon else 0), 6)
+    elif total is not None:
         result = f"{fmt_number(total)}/{grade_for(total)}"
     else:
         result = ""
@@ -1179,7 +1183,12 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
     if limited:
         st.caption("Ən azı 1 fənn seçilməlidir. İkinci fənn istəyə bağlıdır.")
     else:
-        st.caption("Gəlmədi növündə fənnlərin sayına limit yoxdur. Ən azı 1 fənn seçin.")
+        st.caption("Gəlmədi növündə fənnlərin sayına limit yoxdur. Neçə fənn olduğunu seçin; hər fənn ayrı siyahıdan seçilir.")
+        count = int(st.number_input(
+            "Neçə fənn üçün Gəlmədi?",
+            min_value=1, max_value=len(keys), value=min(2, len(keys)), step=1,
+            key=f"{form_key}_count",
+        ))
 
     with st.form(form_key):
         if limited:
@@ -1203,12 +1212,18 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
                 )
             chosen_keys = [k for k in (first, second) if k is not None]
         else:
-            chosen_keys = st.multiselect(
-                "Fənnlər (limitsiz)",
-                options=keys,
-                format_func=label,
-                key=f"{form_key}_multi",
-            )
+            picks = [
+                st.selectbox(
+                    f"{i + 1}-ci fənn ({'məcburi' if i == 0 else 'istəyə bağlı'})",
+                    options=keys,
+                    index=None,
+                    format_func=label,
+                    placeholder="Fənn seçin" if i == 0 else "Bu fənni seçmək istəmirsinizsə boş buraxın",
+                    key=f"{form_key}_pick_{i}",
+                )
+                for i in range(count)
+            ]
+            chosen_keys = [k for k in picks if k is not None]
         receipt = st.file_uploader(
             upload_label,
             type=["pdf", "jpg", "jpeg", "png"],
@@ -1465,6 +1480,15 @@ def _wk(name, row):
     return f"{name}_{row}_{st.session_state.get(f'ver_{row}', 0)}"
 
 
+def code_selection(row, entry_text, exam_cell_text):
+    """Seçilmiş xüsusi hal: ən çox bir kod. Giriş balı yazılıbsa seçim boşdur (bir-birini bloklayır)."""
+    if str(entry_text or "").strip():
+        return []
+    default = (codes_from_cell(exam_cell_text) or [""])[0]
+    value = st.session_state.get(_wk("code", row), default)
+    return [value] if value in CODE_OPTIONS else []
+
+
 def save_application(app):
     """Hər dəyişiklikdə işə düşür. Yazma arxa planda gedir, ekran dərhal yenilənir.
     Bal yalnız təsdiqlənmiş müraciətdə yazılır."""
@@ -1478,7 +1502,7 @@ def save_application(app):
         entry = to_number(entry_text)
         if entry_text and entry is None:
             errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
-        codes = st.session_state.get(_wk("codes", row), codes_from_cell(app.get("exam_score")))
+        codes = code_selection(row, entry_text, app.get("exam_score"))
         exam_cell, exam_error = build_exam_cell(codes, st.session_state.get(_wk("exam", row), ""))
         if exam_error:
             errors.append(exam_error)
@@ -1514,19 +1538,21 @@ def application_editor(app):
 
     st.markdown(status_summary_html(app), unsafe_allow_html=True)
 
-    cell_codes = codes_from_cell(app.get("exam_score"))
+    entry_now_text = str(st.session_state.get(_wk("entry", row), app["entry_score"]) or "").strip()
+    codes_now = code_selection(row, entry_now_text, app.get("exam_score"))
     _, exam_default = exam_facts(app.get("exam_score"))
-    codes_now = st.session_state.get(_wk("codes", row), cell_codes)
+    cell_code = "" if entry_now_text else (codes_from_cell(app.get("exam_score")) or [""])[0]
+    code_index = CODE_CHOICES.index(cell_code) if cell_code in CODE_CHOICES else 0
 
     c1, c2 = st.columns(2)
     c1.text_input(
         "Giriş balı",
         value=app["entry_score"],
         key=_wk("entry", row),
-        disabled=not approved,
+        disabled=(not approved) or bool(codes_now),
         on_change=save_application,
         args=(app,),
-        help="Yazıb Enter basın və ya başqa xanaya keçin.",
+        help="Yazıb Enter basın və ya başqa xanaya keçin. Gəlmədi və ya i/q pozub seçilibsə bu xana bağlanır.",
     )
     c2.text_input(
         "İmtahanda topladığı bal",
@@ -1537,20 +1563,22 @@ def application_editor(app):
         args=(app,),
         help="Rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.",
     )
-    st.multiselect(
+    st.selectbox(
         "Xüsusi hal (imtahan)",
-        CODE_OPTIONS,
-        default=cell_codes,
-        key=_wk("codes", row),
-        disabled=not approved,
+        CODE_CHOICES,
+        index=code_index,
+        key=_wk("code", row),
+        format_func=lambda v: v or "Seçilməyib",
+        disabled=(not approved) or bool(entry_now_text),
         on_change=save_application,
         args=(app,),
-        help="Gəlmədi və i/q pozub hər ikisini birdən seçə bilərsiniz.",
+        help="Yalnız biri seçilə bilər. Giriş balı yazılıbsa bu seçim bağlanır.",
     )
 
     if not approved:
         st.caption("Giriş və imtahan balı yalnız təsdiqlənmiş müraciətdə yazılır.")
     else:
+        st.caption("Gəlmədi və ya i/q pozub yalnız biri seçilə bilər. Seçilibsə giriş balı bağlanır; giriş balı yazılıbsa bu seçim bağlanır.")
         entry_now = to_number(st.session_state.get(_wk("entry", row), app["entry_score"]))
         exam_text_now = st.session_state.get(_wk("exam", row), fmt_number(exam_default))
         cell_now, _ = build_exam_cell(codes_now, exam_text_now)
@@ -1896,9 +1924,9 @@ def excel_formulas(r, col):
     flagged = f"OR({absent},{viol})"
     cut = f"AND(ISNUMBER({N}),{N}<{PASS_MIN_EXAM})"
     ok = f"AND(ISNUMBER({M}),ISNUMBER({N}))"
-    pardon = f"AND(NOT({flagged}),{N}>={PASS_MIN_EXAM},ROUND({M}+{N},6)=50)"
-    bonus = f"IF({ok},IF({pardon},1,0),0)"
-    total = f"ROUND({M}+{N}+{bonus},6)"
+    total = f"ROUND({M}+{N},6)"
+    pardon = f"IF({ok},IF(AND(NOT({flagged}),NOT({cut}),{total}=50),1,0),0)"
+    passed = f"IF({ok},IF(AND(NOT({flagged}),NOT({cut}),{total}>=51),1,0),0)"
     grade = (f'IF({total}>=91,"A",IF({total}>=81,"B",IF({total}>=71,"C",'
              f'IF({total}>=61,"D",IF({total}>=51,"E","F")))))')
     result = (f'=IF(AND({absent},{viol}),IF(ISNUMBER({M}),{M}&"/F","F"),'
@@ -1906,7 +1934,8 @@ def excel_formulas(r, col):
     note = (f'=MID(IF({absent},"{NOTE_SEP}{NOTE_ABSENT}","")'
             f'&IF({viol},"{NOTE_SEP}{NOTE_VIOLATION}","")'
             f'&IF({cut},"{NOTE_SEP}{NOTE_CUT}","")'
-            f'&IF({bonus}=1,"{NOTE_SEP}{NOTE_PARDON}",""),4,500)')
+            f'&IF({pardon}=1,"{NOTE_SEP}{NOTE_PARDON}","")'
+            f'&IF({passed}=1,"{NOTE_SEP}{NOTE_PASS}",""),4,500)')
     return result, note
 
 
@@ -1993,8 +2022,7 @@ def export_button(roster, tutor):
         st.caption("Excel yükləmək üçün requirements.txt faylında 'openpyxl' olmalıdır.")
         return
     rows = application_export_rows(roster)
-    season = season_label(tutor["season"])
-    title = " ".join(p for p in [tutor["name"], "" if season == SEASON_NONE else season, "imtahanı"] if p)
+    title = " ".join(p for p in [tutor["name"], "sessiya", "imtahanı"] if p)
     st.download_button(
         f"⬇️ Müraciətləri Excel-ə yüklə ({len(rows)} təsdiqlənmiş sətir)",
         build_applications_xlsx(rows, password=_excel_password()),
