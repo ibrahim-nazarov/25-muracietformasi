@@ -54,6 +54,7 @@ TUTOR_COLS = {
     "deadline": "Tarix və saat",
 }
 
+# Müraciətlər cədvəlinin sütunları (sheet-dəki sıra ilə). Açar -> başlıq.
 APP_COLS = {
     "date": "Müraciət qeydiyyat tarixi:",
     "fin": "Fin kod",
@@ -72,6 +73,8 @@ APP_COLS = {
     "result": "Nəticə",
     "status": "Müraciətin statusu",
     "receipt": "Ödənişin qəbzi",
+    "kind": "25% or Gəlmədi",
+    "exam_note": "İmtahan qeydi",
 }
 
 # Sheets tarixi müxtəlif formatda qaytara bilər, hamısını tanıyırıq
