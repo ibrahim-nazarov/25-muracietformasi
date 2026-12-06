@@ -1,7 +1,10 @@
 """Google Sheets və Drive ilə məlumat qatı."""
 import base64
 import mimetypes
+import queue
 import re
+import threading
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -159,7 +162,7 @@ def _read_tab(tab_name):
     return _read_tab_raw(tab_name)
 
 
-@st.cache_data(ttl=3, show_spinner=False)
+@st.cache_data(ttl=10, show_spinner=False)
 def _applications_rows():
     """Müraciətlər 3 saniyə keşdə saxlanılır. Yazma olanda keş təmizlənir."""
     return _read_tab_raw(APPLICATIONS_TAB)
@@ -257,10 +260,86 @@ def list_applications(fin=None):
         item = {k: r.get(h, "") for k, h in APP_COLS.items()}
         if not item["fin"]:
             continue  # boş sətirləri ötür
+        item["row"] = r["_row"]
+        item = with_pending(item)
         if fin is None or item["fin"].upper() == fin.upper():
-            item["row"] = r["_row"]
             result.append(item)
     return result
+
+
+# ---------- Arxa planda yazma ----------
+# Tyutor statusu və ya balı dəyişəndə ekran dərhal yenilənir; yazma isə arxa planda gedir.
+# Hələ cache-ə düşməmiş və ya təzəcə yazılmış dəyərlər bu yaddaşdan götürülür.
+_WRITE_LOCK = threading.Lock()
+_WRITE_QUEUE = queue.Queue()
+_PENDING = {}        # sətir -> {"updates": {...}, "seq": n, "done_at": vaxt və ya None}
+_WRITE_ERRORS = {}   # sətir -> (etiket, xəta mətni)
+_WRITE_SEQ = [0]
+_WRITER = [None]
+_OVERLAY_KEEP_SECONDS = 15   # applications cache-i 10 saniyədir; bundan sonra köhnə dəyər qalmır
+
+
+def _writer_loop():
+    while True:
+        row, seq, updates, label = _WRITE_QUEUE.get()
+        error = None
+        try:
+            update_application(row, updates)
+        except Exception as e:
+            error = f"{type(e).__name__}: {str(e)[:300]}"
+        with _WRITE_LOCK:
+            entry = _PENDING.get(row)
+            if error:
+                _WRITE_ERRORS[row] = (label, error)
+                _PENDING.pop(row, None)
+            elif entry and entry["seq"] == seq:
+                entry["done_at"] = time.time()
+        _WRITE_QUEUE.task_done()
+
+
+def _ensure_writer():
+    with _WRITE_LOCK:
+        if _WRITER[0] is None or not _WRITER[0].is_alive():
+            _WRITER[0] = threading.Thread(target=_writer_loop, name="tyutor-writer", daemon=True)
+            _WRITER[0].start()
+
+
+def queue_application_update(row, updates, label=""):
+    """Dəyişikliyi arxa planda yazmaq üçün növbəyə qoyur və dərhal qayıdır."""
+    _ensure_writer()
+    with _WRITE_LOCK:
+        _WRITE_SEQ[0] += 1
+        seq = _WRITE_SEQ[0]
+        previous = _PENDING.get(row)
+        merged = dict(previous["updates"]) if previous else {}
+        merged.update(updates)
+        _PENDING[row] = {"updates": merged, "seq": seq, "done_at": None}
+        _WRITE_ERRORS.pop(row, None)
+    _WRITE_QUEUE.put((row, seq, dict(updates), label))
+
+
+def with_pending(item):
+    """Hələ tətbiq olunmamış (və ya cache-də köhnə qalmış) dəyərləri item-ə qoyur."""
+    with _WRITE_LOCK:
+        now = time.time()
+        for r in [r for r, e in _PENDING.items() if e["done_at"] and now - e["done_at"] > _OVERLAY_KEEP_SECONDS]:
+            del _PENDING[r]
+        entry = _PENDING.get(item["row"])
+        if entry:
+            return {**item, **entry["updates"]}
+    return item
+
+
+def has_write_errors():
+    with _WRITE_LOCK:
+        return bool(_WRITE_ERRORS)
+
+
+def pop_all_write_errors():
+    with _WRITE_LOCK:
+        errors = dict(_WRITE_ERRORS)
+        _WRITE_ERRORS.clear()
+    return errors
 
 
 def _upload_receipt(data, name):
@@ -313,7 +392,6 @@ def update_application(row, updates):
         for key, value in updates.items()
     ]
     ws.batch_update(data)
-    _applications_rows.clear()
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
