@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import mimetypes
 import re
 from collections import defaultdict
@@ -240,6 +241,14 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
 [data-testid="stFileUploaderDropzone"] button p { color: var(--ink) !important; }
 [data-testid="stSlider"] [data-testid="stTickBarMin"], [data-testid="stSlider"] [data-testid="stTickBarMax"], [data-testid="stSlider"] [data-testid="stThumbValue"] { color: var(--ink) !important; }
 [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] label * { color: var(--ink) !important; }
+
+/* Seçim qutuları (selectbox / multiselect): içindəki bütün hissələr açıq fonda, mətn tünd rəngdədir */
+[data-testid="stSelectbox"] *, [data-testid="stMultiSelect"] * { background-color: #FFFFFF !important; color: var(--ink) !important; -webkit-text-fill-color: var(--ink) !important; }
+[data-testid="stSelectbox"] input::placeholder, [data-testid="stMultiSelect"] input::placeholder { color: #6B7280 !important; -webkit-text-fill-color: #6B7280 !important; }
+[data-testid="stSelectbox"] svg, [data-testid="stMultiSelect"] svg { fill: var(--ink) !important; }
+[data-testid="stMultiSelect"] [data-baseweb="tag"] { background-color: var(--accent) !important; }
+[data-testid="stMultiSelect"] [data-baseweb="tag"] * { background-color: transparent !important; color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; }
+[data-testid="stMultiSelect"] [data-baseweb="tag"] svg { fill: #FFFFFF !important; }
 
 /* Bildirişlər (info / success / warning / error): açıq fon, tünd mətn */
 [data-testid="stAlert"] { background-color: #FFFFFF !important; border: 1px solid var(--line) !important; border-radius: 14px !important; }
@@ -574,19 +583,117 @@ def notice_html(title, text, kind="open"):
 
 
 def to_number(text):
-    text = (text or "").strip().replace(",", ".")
-    if not text:
+    """Mətni rəqəmə çevirir (vergül və nöqtə qəbul olunur). Yanlış, mənfi və ya sonsuz dəyər üçün None."""
+    value_text = str(text or "").strip().replace(",", ".")
+    if not value_text:
         return None
     try:
-        return float(text)
+        value = float(value_text)
     except ValueError:
         return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value
 
 
 def fmt_number(value):
+    """Rəqəmi Azərbaycan yazılışında saxlayır: tam ədəd kimi, ya da vergüllə (72,5)."""
     if value is None:
         return ""
-    return str(int(value)) if float(value).is_integer() else str(value)
+    if float(value).is_integer():
+        return str(int(value))
+    return str(round(float(value), 6)).replace(".", ",")
+
+
+# ---------- İmtahan qeydi və Nəticə qaydaları ----------
+# İmtahan balı xanasında (Sheet-də və Excel-də) ya rəqəm olur, ya da kod:
+# "Gəlmədi", "i/q pozub" və ya hər ikisi ("Gəlmədi, i/q pozub").
+# İmtahan qeydi və Nəticə həmin xanadan avtomatik hesablanır.
+
+NOTE_ABSENT = "Gəlmədi"              # imtahana gəlməyib
+NOTE_VIOLATION = "i/q pozub"         # intizam (i/q) pozuntusu
+NOTE_CUT = "Kəsildi"                 # imtahan balı 17-dən aşağıdır
+NOTE_PARDON = "1 bal bağışlanma"     # giriş + imtahan = 50 və imtahan ≥ 17 (yalnız qiymətləndirilən halda)
+NOTE_SEP = " · "
+PASS_MIN_EXAM = 17
+GRADE_BANDS = [(91, "A"), (81, "B"), (71, "C"), (61, "D"), (51, "E")]
+
+SPECIAL_NONE = "Yoxdur"
+SPECIAL_ABSENT = NOTE_ABSENT
+SPECIAL_VIOLATION = NOTE_VIOLATION
+SPECIAL_BOTH = "Gəlmədi və i/q pozub"
+SPECIAL_OPTIONS = [SPECIAL_NONE, SPECIAL_ABSENT, SPECIAL_VIOLATION, SPECIAL_BOTH]
+SPECIAL_CELL = {
+    SPECIAL_ABSENT: NOTE_ABSENT,
+    SPECIAL_VIOLATION: NOTE_VIOLATION,
+    SPECIAL_BOTH: f"{NOTE_ABSENT}, {NOTE_VIOLATION}",
+}
+
+
+def exam_facts(cell):
+    """İmtahan balı xanasından: (kodlar, rəqəm). Xanada kod varsa rəqəm sayılmır."""
+    low = str(cell or "").strip().lower()
+    flags = []
+    if NOTE_ABSENT.lower() in low:
+        flags.append(NOTE_ABSENT)
+    if NOTE_VIOLATION.lower() in low:
+        flags.append(NOTE_VIOLATION)
+    if flags:
+        return flags, None
+    return [], to_number(cell)
+
+
+def special_from_cell(cell):
+    """İmtahan xanasındakı koda uyğun 'Xüsusi hal' seçimi."""
+    flags, _ = exam_facts(cell)
+    if NOTE_ABSENT in flags and NOTE_VIOLATION in flags:
+        return SPECIAL_BOTH
+    if NOTE_ABSENT in flags:
+        return SPECIAL_ABSENT
+    if NOTE_VIOLATION in flags:
+        return SPECIAL_VIOLATION
+    return SPECIAL_NONE
+
+
+def build_exam_cell(special, exam_text):
+    """Seçim və bal mətnindən İmtahan balı xanasına yazılacaq mətn. Qaytarır: (mətn, xəta)."""
+    if special in SPECIAL_CELL:
+        return SPECIAL_CELL[special], None
+    raw = str(exam_text or "").strip()
+    if not raw:
+        return "", None
+    if exam_facts(raw)[0]:
+        return "", "Gəlmədi və ya i/q pozub üçün yuxarıdakı 'Xüsusi hal' seçimindən istifadə edin."
+    number = to_number(raw)
+    if number is None:
+        return "", "İmtahan balını rəqəm kimi yazın (məsələn 72 və ya 72,5)."
+    return fmt_number(number), None
+
+
+def grade_for(total):
+    for low, letter in GRADE_BANDS:
+        if total >= low:
+            return letter
+    return "F"
+
+
+def evaluate_exam(entry, exam, flags):
+    """Nəticə və İmtahan qeydi. entry, exam: rəqəm və ya None. flags: exam_facts-dən kodlar."""
+    cut = exam is not None and exam < PASS_MIN_EXAM
+    pardon = (not flags and not cut and entry is not None and exam is not None
+              and round(entry + exam, 6) == 50)
+    auto = ([NOTE_CUT] if cut else []) + ([NOTE_PARDON] if pardon else [])
+    note = NOTE_SEP.join(list(flags) + auto)
+
+    if NOTE_ABSENT in flags and NOTE_VIOLATION in flags:
+        result = (fmt_number(entry) + "/F") if entry is not None else "F"
+    elif flags or cut:
+        result = "F"
+    elif entry is not None and exam is not None:
+        result = grade_for(round(entry + exam + (1 if pardon else 0), 6))
+    else:
+        result = ""
+    return result, note
 
 
 def safe_filename(text):
@@ -1358,37 +1465,41 @@ def status_summary_html(app):
         '<div class="card-title">Hazırkı vəziyyət</div>'
         f'<div class="card-meta">Nəticə: <b>{esc(app["result"]) or "—"}</b></div>'
         f'<div class="card-meta">Qeydiyyat: {esc(app["date"])}</div>'
+        f'<div class="card-meta">İmtahan qeydi: <b>{esc(app.get("exam_note")) or "—"}</b></div>'
         f'</div>{status_badge(app["status"])}</div></div>'
     )
 
 
 def save_application(app):
-    """Hər dəyişiklikdə (status seçimi, bal yazıb Enter) avtomatik yadda saxlayır."""
+    """Hər dəyişiklikdə yazır. İmtahan xanası, Nəticə və İmtahan qeydi buradan hesablanır."""
     row = app["row"]
-    entry_text = st.session_state.get(f"entry_{row}", "") or ""
-    exam_text = st.session_state.get(f"exam_{row}", "") or ""
+    entry_text = str(st.session_state.get(f"entry_{row}", "") or "").strip()
+    entry = to_number(entry_text)
+    special = st.session_state.get(f"special_{row}", special_from_cell(app.get("exam_score")))
     new_status = st.session_state.get(f"status_{row}", app["status"])
 
-    entry, exam = to_number(entry_text), to_number(exam_text)
-    if (entry_text.strip() and entry is None) or (exam_text.strip() and exam is None):
-        st.session_state[f"err_{row}"] = "Balları rəqəm kimi yazın (məsələn 72 və ya 72.5)."
-        return
-
-    # Geri qayıtmaq və ya icazəsiz keçid olmasın
+    errors = []
+    if entry_text and entry is None:
+        errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
+    exam_cell, exam_error = build_exam_cell(special, st.session_state.get(f"exam_{row}", ""))
+    if exam_error:
+        errors.append(exam_error)
     if new_status not in allowed_statuses(app["status"]):
-        st.session_state[f"err_{row}"] = "Bu statusa keçid mümkün deyil."
+        errors.append("Bu statusa keçid mümkün deyil.")
+    if errors:
+        st.session_state[f"err_{row}"] = " ".join(errors)
         return
 
-    # Nəticə = Giriş balı + İmtahanda topladığı bal
-    result = fmt_number(entry + exam) if entry is not None and exam is not None else ""
+    flags, exam = exam_facts(exam_cell)
+    result, note = evaluate_exam(entry, exam, flags)
     desired = {
         "entry_score": fmt_number(entry),
-        "exam_score": fmt_number(exam),
+        "exam_score": exam_cell,
         "result": result,
+        "exam_note": note,
         "status": new_status,
     }
-    # Yalnız dəyişən xanalar yazılır
-    updates = {k: v for k, v in desired.items() if str(v) != str(app.get(k, ""))}
+    updates = {k: v for k, v in desired.items() if str(v) != str(app.get(k, "") or "")}
     if not updates:
         return
 
@@ -1401,11 +1512,11 @@ def save_application(app):
     if "status" in updates:
         st.session_state[f"flash_{row}"] = f"Status yeniləndi: {TUTOR_STATUS_LABEL.get(new_status, new_status)}"
     else:
-        st.session_state[f"flash_{row}"] = "Ballar yadda saxlanıldı."
+        st.session_state[f"flash_{row}"] = "Dəyişikliklər yadda saxlanıldı."
 
 
 def application_editor(app):
-    """Balları və statusu göstərir. Yadda saxla düyməsi yoxdur, dəyişiklik dərhal yazılır."""
+    """Balları, xüsusi halı və statusu göstərir. Yadda saxla düyməsi yoxdur, dəyişiklik dərhal yazılır."""
     row = app["row"]
     current = app["status"] if app["status"] in STATUSES else STATUS_RECEIVED
     options = allowed_statuses(current)
@@ -1419,6 +1530,10 @@ def application_editor(app):
 
     st.markdown(status_summary_html(app), unsafe_allow_html=True)
 
+    special_default = special_from_cell(app.get("exam_score"))
+    _, exam_default = exam_facts(app.get("exam_score"))
+    special_now = st.session_state.get(f"special_{row}", special_default)
+
     c1, c2 = st.columns(2)
     c1.text_input(
         "Giriş balı",
@@ -1430,20 +1545,30 @@ def application_editor(app):
     )
     c2.text_input(
         "İmtahanda topladığı bal",
-        value=app["exam_score"],
+        value=fmt_number(exam_default),
         key=f"exam_{row}",
         on_change=save_application,
         args=(app,),
-        help="Yazıb Enter basın və ya başqa xanaya keçin.",
+        disabled=special_now != SPECIAL_NONE,
+        help="Rəqəm yazın. Gəlmədi və ya i/q pozub olduqda aşağıdakı 'Xüsusi hal' seçilir.",
+    )
+    st.selectbox(
+        "Xüsusi hal (imtahan)",
+        SPECIAL_OPTIONS,
+        index=SPECIAL_OPTIONS.index(special_default),
+        key=f"special_{row}",
+        on_change=save_application,
+        args=(app,),
+        help="Gəlmədi və ya i/q pozub seçsəniz, imtahan balı boşalır və İmtahan qeydinə avtomatik yazılır.",
     )
 
-    entry_now = to_number(st.session_state.get(f"entry_{row}", app["entry_score"]) or "")
-    exam_now = to_number(st.session_state.get(f"exam_{row}", app["exam_score"]) or "")
-    live = fmt_number(entry_now + exam_now) if entry_now is not None and exam_now is not None else "—"
-    st.markdown(
-        f'<div class="card-meta"><b>Nəticə (avtomatik):</b> {esc(live)}</div>',
-        unsafe_allow_html=True,
-    )
+    # Canlı önizləmə: yazılmış dəyərlərə görə nəticə və qeyd
+    entry_now = to_number(st.session_state.get(f"entry_{row}", app["entry_score"]))
+    exam_text_now = st.session_state.get(f"exam_{row}", fmt_number(exam_default))
+    cell_now, _ = build_exam_cell(special_now, exam_text_now)
+    flags_now, exam_now = exam_facts(cell_now)
+    res_now, note_now = evaluate_exam(entry_now, exam_now, flags_now)
+    st.caption(f"Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}")
 
     # Yalnız bir seçim varsa (təsdiq və ya ləğv olunub) siyahı bağlı olur
     st.selectbox(
@@ -1690,83 +1815,42 @@ def tutor_groups_mode(roster, tutor):
     group_view(group, members)
 
 
-def _search_norm(text):
-    """Axtarış üçün: İ / I / ı fərqlənmir, böyük-kiçik hərf fərqlənmir."""
-    t = str(text or "")
-    for ch in ("İ", "I", "ı"):
-        t = t.replace(ch, "i")
-    return t.lower().strip()
-
-
-def search_students(members, query):
-    """Qrup nömrəsi (tam uyğunluq), FIN kodu və ya ad-soyad (sözlərin hamısı) üzrə tapır."""
-    q = _search_norm(query)
-    if not q:
-        return []
-    words = q.split()
-    found = []
-    for m in members:
-        s = m["student"]
-        hay = _search_norm(f'{s["name"]} {s["fin"]}')
-        if q == _search_norm(s["group"]) or all(w in hay for w in words):
-            found.append(m)
-    found.sort(key=lambda m: (_search_norm(m["student"]["group"]) != q, m["student"]["name"].lower()))
-    return found
-
-
 def toggle_add_panel():
     st.session_state["t_add_open"] = not st.session_state.get("t_add_open", False)
 
 
 def tutor_add_student_panel(roster, tutor):
-    """Tələbə əlavə et: bir axtarış yeri (qrup, FIN və ya ad-soyad), sonra seçim və müraciət formu."""
-    members = [m for ms in roster.values() for m in ms]
-
-    st.markdown('<div class="section">Tələbə axtarışı</div>', unsafe_allow_html=True)
-    query = st.text_input(
-        "Qrup nömrəsi, FIN kodu və ya ad-soyad",
-        key="t_add_q",
-        placeholder="Məsələn: 130, 6WVF8DL və ya Abasov",
+    """Tələbə əlavə et: bir axtarış yeri. Yazdıqca siyahı süzülür, Enter lazım deyil."""
+    members = sorted(
+        (m for ms in roster.values() for m in ms),
+        key=lambda m: (natural_key(m["student"]["group"] or ""), m["student"]["name"].lower()),
     )
-    if not _search_norm(query):
-        st.caption("Qrup nömrəsi, FIN kodu və ya adın bir hissəsini yazın. Nəticədən tələbəni seçib müraciət əlavə edə bilərsiniz.")
-        return
-
-    matches = search_students(members, query)
-    if not matches:
-        st.info("Bu axtarışa uyğun tələbə tapılmadı. Yalnız sizin tələbə siyahınızdakı tələbələr göstərilir.")
-        return
-
-    shown = matches[:15]
-    if len(matches) > 15:
-        st.caption(f"{len(matches)} nəticə tapıldı, ilk 15-i göstərilir. Axtarışı dəqiqləşdirin.")
-
     labels = {
         m["student"]["fin"].upper(): f'{m["student"]["name"]} · Qrup {m["student"]["group"] or "—"} · {m["student"]["fin"]}'
-        for m in shown
+        for m in members
     }
+
+    st.markdown('<div class="section">Tələbə axtarışı</div>', unsafe_allow_html=True)
     pick = st.selectbox(
-        f"Tələbə seçin ({len(shown)})",
+        "Tələbə",
         options=list(labels),
-        index=0 if len(shown) == 1 else None,
+        index=None,
         format_func=lambda f: labels[f],
-        placeholder="Nəticədən tələbəni seçin",
-        key="t_add_pick_" + _search_norm(query),
+        placeholder="Qrup nömrəsi, FİN kodu və ya ad-soyad yazın",
+        key="t_add_pick",
     )
     if not pick:
+        st.caption("Qrup nömrəsi, FİN kodu və ya ad-soyadın bir hissəsini yazın. Siyahı yazdıqca süzülür.")
         return
-    member = next(m for m in shown if m["student"]["fin"].upper() == pick)
+    member = next(m for m in members if m["student"]["fin"].upper() == pick)
     student_detail(member, tutor)
 
 
 # ---------- Tyutor: müraciət məlumatının Excel-ə yüklənməsi ----------
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-APPLICATION_XLSX_HEADERS = [
-    "Müraciət qeydiyyat tarixi", "Fin kod", "Tələbənin S.A.A", "İxtisas", "Kurs", "Qrup", "Bölmə",
-    "Ödəniş forması", "Fənn", "Semestr", "Kredit", "Tarix", "Giriş balı",
-    "İmtahanda topladığı bal", "Nəticə", "Müraciətin statusu",
-]
+EDITABLE_EXPORT_KEYS = ("entry_score", "exam_score")   # Excel-də yalnız bunlar əl ilə yazılır
+NUMERIC_EXPORT_KEYS = ("entry_score", "credits")          # Excel-də rəqəm kimi yazılır
 
 
 def _xlsx_safe(value):
@@ -1777,50 +1861,148 @@ def _xlsx_safe(value):
 
 
 def application_export_rows(roster):
-    """Yalnız müraciət edən tələbələrin müraciət sətirləri (qrup və ad sırası ilə)."""
+    """Müraciət edən tələbələrin sətirləri (qrup və ad sırası ilə). Nəticə və İmtahan qeydi Excel-də hesablanır."""
     rows = []
     for g in sorted(roster, key=natural_key):
         applicants = sorted((m for m in roster[g] if m["apps"]), key=lambda m: m["student"]["name"].lower())
         for m in applicants:
             s = m["student"]
             for a in m["apps"]:
-                rows.append([
-                    a["date"], s["fin"], s["name"], s["specialty"], s["course"], s["group"],
-                    s["language"], s["payment_form"], a["subject"], a["semester"], a["credits"],
-                    a["exam_date"], a["entry_score"], a["exam_score"], a["result"], a["status"],
-                ])
-    return [[_xlsx_safe(v) for v in row] for row in rows]
+                rows.append({
+                    "date": a["date"],
+                    "fin": s["fin"],
+                    "name": s["name"],
+                    "specialty": s["specialty"],
+                    "course": s["course"],
+                    "group": s["group"],
+                    "division": s["language"],
+                    "payment_form": s["payment_form"],
+                    "subject": a["subject"],
+                    "semester": a["semester"],
+                    "credits": a["credits"],
+                    "exam_date": a["exam_date"],
+                    "entry_score": a["entry_score"],
+                    "exam_score": a["exam_score"],
+                    "status": a["status"],
+                    "receipt": a["receipt"],
+                    "kind": app_kind(a),
+                })
+    return rows
 
 
-def build_applications_xlsx(rows):
-    from openpyxl.styles import Font
+def excel_formulas(r, col):
+    """Nəticə və İmtahan qeydi düsturları (sətir r). Qaydalar evaluate_exam ilə eynidir."""
+    M = f"{col['entry_score']}{r}"   # giriş balı
+    N = f"{col['exam_score']}{r}"    # imtahan balı və ya kod
+    absent = f'ISNUMBER(SEARCH("{NOTE_ABSENT}",{N}))'
+    viol = f'ISNUMBER(SEARCH("{NOTE_VIOLATION}",{N}))'
+    flagged = f"OR({absent},{viol})"
+    cut = f"AND(ISNUMBER({N}),{N}<{PASS_MIN_EXAM})"
+    ok = f"AND(ISNUMBER({M}),ISNUMBER({N}))"
+    pardon = f"AND(NOT({flagged}),{N}>={PASS_MIN_EXAM},ROUND({M}+{N},6)=50)"
+    bonus = f"IF({ok},IF({pardon},1,0),0)"
+    total = f"ROUND({M}+{N}+{bonus},6)"
+    grade = (f'IF({total}>=91,"A",IF({total}>=81,"B",IF({total}>=71,"C",'
+             f'IF({total}>=61,"D",IF({total}>=51,"E","F")))))')
+    result = (f'=IF(AND({absent},{viol}),IF(ISNUMBER({M}),{M}&"/F","F"),'
+              f'IF(OR({flagged},{cut}),"F",IF({ok},{grade},"")))')
+    note = (f'=MID(IF({absent},"{NOTE_SEP}{NOTE_ABSENT}","")'
+            f'&IF({viol},"{NOTE_SEP}{NOTE_VIOLATION}","")'
+            f'&IF({cut},"{NOTE_SEP}{NOTE_CUT}","")'
+            f'&IF({bonus}=1,"{NOTE_SEP}{NOTE_PARDON}",""),4,500)')
+    return result, note
+
+
+def build_applications_xlsx(rows, password=None):
+    from openpyxl.styles import Font, Protection
     from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    keys = list(db.APP_COLS.keys())
+    headers = [db.APP_COLS[k] for k in keys]
+    col = {k: get_column_letter(i + 1) for i, k in enumerate(keys)}
 
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Müraciətlər"
-    ws.append(APPLICATION_XLSX_HEADERS)
+    ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
-    for row in rows:
-        ws.append(row)
+
+    for r, values in enumerate(rows, start=2):
+        res_formula, note_formula = excel_formulas(r, col)
+        line = []
+        for k in keys:
+            if k == "result":
+                line.append(res_formula)
+            elif k == "exam_note":
+                line.append(note_formula)
+            elif k in NUMERIC_EXPORT_KEYS:
+                n = to_number(values.get(k, ""))
+                line.append(n if n is not None else "")
+            elif k == "exam_score":
+                raw = values.get(k, "")
+                n = to_number(raw)
+                line.append(n if n is not None else _xlsx_safe(raw))
+            else:
+                line.append(_xlsx_safe(values.get(k, "")))
+        ws.append(line)
+
+    last = max(len(rows) + 1, 2)
     ws.freeze_panes = "A2"
-    for i in range(1, len(APPLICATION_XLSX_HEADERS) + 1):
+    for i in range(1, len(headers) + 1):
         ws.column_dimensions[get_column_letter(i)].width = 22
+
+    # Yoxlama: giriş balı rəqəm olmalıdır; imtahan balı rəqəm və ya kod olmalıdır
+    ent, exm = col["entry_score"], col["exam_score"]
+    dv_entry = DataValidation(type="decimal", operator="greaterThanOrEqual", formula1="0",
+                              allow_blank=True, showErrorMessage=True,
+                              errorTitle="Yanlış dəyər", error="Giriş balını rəqəm kimi yazın.")
+    dv_exam = DataValidation(
+        type="custom",
+        formula1=(f'OR(ISNUMBER({exm}2),{exm}2="",ISNUMBER(SEARCH("{NOTE_ABSENT}",{exm}2)),'
+                  f'ISNUMBER(SEARCH("{NOTE_VIOLATION}",{exm}2)))'),
+        allow_blank=True, showErrorMessage=True, errorTitle="Yanlış dəyər",
+        error=f"İmtahan balını rəqəm kimi yazın, ya da '{NOTE_ABSENT}' və ya '{NOTE_VIOLATION}' yazın.",
+    )
+    ws.add_data_validation(dv_entry)
+    dv_entry.add(f"{ent}2:{ent}{last}")
+    ws.add_data_validation(dv_exam)
+    dv_exam.add(f"{exm}2:{exm}{last}")
+
+    # Yalnız giriş və imtahan balı əl ilə yazılır; Nəticə və İmtahan qeydi qorunur
+    for r in range(2, last + 1):
+        for k in EDITABLE_EXPORT_KEYS:
+            ws[f"{col[k]}{r}"].protection = Protection(locked=False)
+    ws.protection.sheet = True
+    ws.protection.formatColumns = False
+    if password:
+        ws.protection.set_password(password)
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
-def export_button(roster):
+def _excel_password():
+    """İstəyə bağlı: Streamlit secrets-də 'excel_password' varsa, qoruma parollu olur."""
+    try:
+        return str(st.secrets["excel_password"])
+    except Exception:
+        return None
+
+
+def export_button(roster, tutor):
     if openpyxl is None:
         st.caption("Excel yükləmək üçün requirements.txt faylında 'openpyxl' olmalıdır.")
         return
     rows = application_export_rows(roster)
+    season = season_label(tutor["season"])
+    title = " ".join(p for p in [tutor["name"], "" if season == SEASON_NONE else season, "imtahanı"] if p)
     st.download_button(
         f"⬇️ Müraciətləri Excel-ə yüklə ({len(rows)} sətir)",
-        build_applications_xlsx(rows),
-        file_name="muraciyetler.xlsx",
+        build_applications_xlsx(rows, password=_excel_password()),
+        file_name=safe_filename(title) + ".xlsx",
         mime=XLSX_MIME,
         key="t_xlsx_export",
     )
@@ -1857,7 +2039,7 @@ def tutor_page(tutor_name):
     # Excel yükləmə və tələbə əlavə et: yan-yana
     c_xlsx, c_add = st.columns(2)
     with c_xlsx:
-        export_button(roster)
+        export_button(roster, tutor)
     with c_add:
         opened = st.session_state.get("t_add_open", False)
         st.button(
