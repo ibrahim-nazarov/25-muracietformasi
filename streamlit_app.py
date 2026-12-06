@@ -622,6 +622,7 @@ NOTE_PARDON = "1 bal bağışlanma"     # giriş + imtahan = 50 və imtahan ≥ 
 NOTE_PASS = "Keçdi"                  # cəm 51 və yuxarı (E–A) və kəsilmə/kod yoxdur
 NOTE_SEP = " · "
 PASS_MIN_EXAM = 17
+MAX_SCORE = 50                       # giriş və imtahan balı: 0–50 daxil olmaqla
 GRADE_BANDS = [(91, "A"), (81, "B"), (71, "C"), (61, "D"), (51, "E")]
 CODE_OPTIONS = [NOTE_ABSENT, NOTE_VIOLATION]
 CODE_CHOICES = [""] + CODE_OPTIONS   # boş = heç biri; eyni anda yalnız biri seçilir
@@ -1490,6 +1491,14 @@ def code_selection(row, exam_text, exam_cell_text):
     return [value] if value in CODE_OPTIONS else []
 
 
+def score_range_error(field, typed):
+    """Bal 0–50 aralığından kənardırsa: tutorun adı, yazdığı rəqəm və hansı xananın səhv olduğu."""
+    tutor = st.session_state.get("tutor_name") or ""
+    greet = f"Hörmətli {tutor}, " if tutor else ""
+    return (f"{greet}{field} 0-dan {MAX_SCORE}-yə qədər (daxil olmaqla) ola bilər. "
+            f"Siz {typed} yazmısınız, bu bal saxlanılmadı.")
+
+
 def save_application(app):
     """Hər dəyişiklikdə işə düşür. Yazma arxa planda gedir, ekran dərhal yenilənir.
     Bal yalnız təsdiqlənmiş müraciətdə yazılır."""
@@ -1503,11 +1512,17 @@ def save_application(app):
         entry = to_number(entry_text)
         if entry_text and entry is None:
             errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
+        if entry is not None and not (0 <= entry <= MAX_SCORE):
+            errors.append(score_range_error("giriş balı", entry_text))
         exam_text = str(st.session_state.get(_wk("exam", row), "") or "")
         codes = code_selection(row, exam_text, app.get("exam_score"))
         exam_cell, exam_error = build_exam_cell(codes, exam_text)
         if exam_error:
             errors.append(exam_error)
+        if not codes and not exam_error:
+            exam_number = to_number(exam_text)
+            if exam_number is not None and not (0 <= exam_number <= MAX_SCORE):
+                errors.append(score_range_error("imtahan balı", exam_text.strip()))
         if not errors:
             flags, exam = exam_facts(exam_cell)
             result, note = evaluate_exam(entry, exam, flags)
@@ -1519,6 +1534,7 @@ def save_application(app):
         errors.append("Bu statusa keçid mümkün deyil.")
     if errors:
         st.session_state[f"err_{row}"] = " ".join(errors)
+        st.session_state[f"ver_{row}"] = st.session_state.get(f"ver_{row}", 0) + 1   # xanalar saxlanmış dəyərə qayıtsın
         return
 
     desired["status"] = new_status
@@ -1554,7 +1570,7 @@ def application_editor(app):
         disabled=not approved,
         on_change=save_application,
         args=(app,),
-        help="Yazıb Enter basın və ya başqa xanaya keçin.",
+        help=f"0–{MAX_SCORE} arası rəqəm yazın. Yazıb Enter basın və ya başqa xanaya keçin.",
     )
     c2.text_input(
         "İmtahanda topladığı bal",
@@ -1563,7 +1579,7 @@ def application_editor(app):
         disabled=(not approved) or bool(codes_now),
         on_change=save_application,
         args=(app,),
-        help="Rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.",
+        help=f"0–{MAX_SCORE} arası rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.",
     )
     st.selectbox(
         "Xüsusi hal (imtahan)",
@@ -1982,15 +1998,16 @@ def build_applications_xlsx(rows, password=None):
         ws.column_dimensions[get_column_letter(i)].width = 22
 
     ent, exm = col["entry_score"], col["exam_score"]
-    dv_entry = DataValidation(type="decimal", operator="greaterThanOrEqual", formula1="0",
+    dv_entry = DataValidation(type="decimal", operator="between", formula1="0", formula2=str(MAX_SCORE),
                               allow_blank=True, showErrorMessage=True,
-                              errorTitle="Yanlış dəyər", error="Giriş balını rəqəm kimi yazın.")
+                              errorTitle="Yanlış dəyər",
+                              error=f"Giriş balı 0-dan {MAX_SCORE}-yə qədər rəqəm olmalıdır.")
     dv_exam = DataValidation(
         type="custom",
-        formula1=(f'OR(ISNUMBER({exm}2),{exm}2="",ISNUMBER(SEARCH("{NOTE_ABSENT}",{exm}2)),'
-                  f'ISNUMBER(SEARCH("{NOTE_VIOLATION}",{exm}2)))'),
+        formula1=(f'OR(AND(ISNUMBER({exm}2),{exm}2>=0,{exm}2<={MAX_SCORE}),{exm}2="",'
+                  f'ISNUMBER(SEARCH("{NOTE_ABSENT}",{exm}2)),ISNUMBER(SEARCH("{NOTE_VIOLATION}",{exm}2)))'),
         allow_blank=True, showErrorMessage=True, errorTitle="Yanlış dəyər",
-        error=f"İmtahan balını rəqəm kimi yazın, ya da '{NOTE_ABSENT}' və ya '{NOTE_VIOLATION}' yazın.",
+        error=f"İmtahan balı 0-dan {MAX_SCORE}-yə qədər rəqəm olmalıdır, ya da '{NOTE_ABSENT}' və ya '{NOTE_VIOLATION}' yazın.",
     )
     ws.add_data_validation(dv_entry)
     dv_entry.add(f"{ent}2:{ent}{last}")
