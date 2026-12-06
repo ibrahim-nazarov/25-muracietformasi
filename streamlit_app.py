@@ -76,9 +76,10 @@ SEASONS = ["Payız", "Yaz"]
 SEASON_NONE = "Seçilməyib"
 
 STUDENT_INTRO = (
-    "Müraciətlərinizi və statusunu izləmək üçün <b>FİN kodunuzu</b> böyük hərflərlə, "
-    "<b>şifrənizi</b> isə özünüz təyin etdiyiniz kimi daxil edin. "
-    "Hələ qeydiyyatdan keçməmisinizsə, daxil olmağa cəhd etdikdən sonra qeydiyyat keçidi görünəcək."
+    "Müraciətlərinizi və statusunuzu izləmək üçün <b>FİN kodunuzu</b> böyük hərflərlə yazın. "
+    "<b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. "
+    "Qeydiyyatdan keçməmisinizsə, <a href=\"" + REGISTER_URL + "\" target=\"_blank\">arayış saytında</a> "
+    "şifrə təyin edin və sonra bu səhifəyə qayıdıb yenidən daxil olun."
 )
 
 # ---------- Dizayn: referans portalın (BDU) yaşıl xalça fonu, banner və "sənəd" girişi ----------
@@ -224,7 +225,7 @@ div[data-testid="stExpander"] summary svg { fill: var(--ink) !important; }
 [data-testid="stTextInput"] input::selection, [data-testid="stTextArea"] textarea::selection { background-color: #DDD6FE; }
 input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 1 !important; -webkit-text-fill-color: #6B7280 !important; }
 [data-testid="InputInstructions"] { color: #6B7280 !important; }
-[data-baseweb="select"] > div { background-color: #FFFFFF !important; border-color: var(--line) !important; }
+[data-baseweb="select"], [data-baseweb="select"] > div { background-color: #FFFFFF !important; border-color: var(--line) !important; }
 [data-baseweb="select"] > div:has(input:disabled) { background-color: #F3F4F6 !important; }
 [data-baseweb="select"] div, [data-baseweb="select"] span, [data-baseweb="select"] input { color: var(--ink) !important; -webkit-text-fill-color: var(--ink) !important; opacity: 1 !important; }
 [data-baseweb="select"] input::placeholder { color: #6B7280 !important; -webkit-text-fill-color: #6B7280 !important; }
@@ -239,6 +240,14 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
 [data-testid="stFileUploaderDropzone"] button p { color: var(--ink) !important; }
 [data-testid="stSlider"] [data-testid="stTickBarMin"], [data-testid="stSlider"] [data-testid="stTickBarMax"], [data-testid="stSlider"] [data-testid="stThumbValue"] { color: var(--ink) !important; }
 [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] label * { color: var(--ink) !important; }
+
+/* Bildirişlər (info / success / warning / error): açıq fon, tünd mətn */
+[data-testid="stAlert"] { background-color: #FFFFFF !important; border: 1px solid var(--line) !important; border-radius: 14px !important; }
+[data-testid="stAlertContentInfo"] { background-color: #EFF6FF !important; }
+[data-testid="stAlertContentSuccess"] { background-color: #ECFDF5 !important; }
+[data-testid="stAlertContentWarning"] { background-color: #FFFBEB !important; }
+[data-testid="stAlertContentError"] { background-color: #FEF2F2 !important; }
+[data-testid="stAlert"] p, [data-testid="stAlert"] span, [data-testid="stAlert"] div, [data-testid="stAlert"] li { color: var(--ink) !important; }
 
 /* Düymələr */
 [data-testid="stBaseButton-secondary"], button[kind="secondary"] { background: var(--card-bg) !important; border: 1px solid var(--line) !important; border-radius: 12px !important; }
@@ -412,7 +421,6 @@ def inject_theme():
         )
 
 
-TUTOR_MODES = ["Qrup nömrəsi ilə axtarış", "FIN ilə axtarış"]
 GROUP_GRADIENTS = [
     "linear-gradient(135deg, #EC4899 0%, #A855F7 100%)",
     "linear-gradient(135deg, #8B5CF6 0%, #6366F1 100%)",
@@ -1060,6 +1068,10 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         upload_label = "Ödənişin qəbzi (PDF, JPG və ya PNG)"
         upload_help = "Seçdiyiniz bütün fənnlər üçün bir qəbz yükləyin."
 
+    if by_tutor and kind == KIND_ABSENT:
+        upload_label = "Müvafiq ərizə və ya sənədi yükləyin"
+        upload_help = "Gəlmədi növündə ərizə və ya sənəd əlavə edin. Yüklənmədikdə müraciət sənədsiz qeyd olunacaq."
+
     quota = (f'<span class="pill pill-received">Qalan hüquq: {remaining_25} fən</span>' if limited
              else '<span class="pill pill-kindabs">Limit yoxdur</span>')
     st.markdown(
@@ -1159,7 +1171,7 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
             "entry_score": "",
             "exam_score": "",
             "result": "",
-            "status": STATUS_RECEIVED,
+            "status": STATUS_APPROVED if kind == KIND_ABSENT else STATUS_RECEIVED,
         }
         for s in chosen
     ]
@@ -1205,10 +1217,6 @@ def go_groups():
 
 def go_group():
     st.session_state.pop("t_fin", None)
-
-
-def clear_fin_search():
-    st.session_state.pop("t_search_fin", None)
 
 
 def build_roster(tutor_name):
@@ -1429,6 +1437,14 @@ def application_editor(app):
         help="Yazıb Enter basın və ya başqa xanaya keçin.",
     )
 
+    entry_now = to_number(st.session_state.get(f"entry_{row}", app["entry_score"]) or "")
+    exam_now = to_number(st.session_state.get(f"exam_{row}", app["exam_score"]) or "")
+    live = fmt_number(entry_now + exam_now) if entry_now is not None and exam_now is not None else "—"
+    st.markdown(
+        f'<div class="card-meta"><b>Nəticə (avtomatik):</b> {esc(live)}</div>',
+        unsafe_allow_html=True,
+    )
+
     # Yalnız bir seçim varsa (təsdiq və ya ləğv olunub) siyahı bağlı olur
     st.selectbox(
         "Müraciətin statusu",
@@ -1608,7 +1624,7 @@ def group_view(group, members):
     for m in applicants:
         student_row(group, m)
 
-    st.caption("Müraciəti olmayan tələbəyə müraciət əlavə etmək üçün 'Qrup nömrəsi ilə axtarış' bölməsindən istifadə edin.")
+    st.caption("Müraciəti olmayan tələbəyə müraciət əlavə etmək üçün 'Tələbə əlavə et' düyməsindən istifadə edin.")
 
 
 def groups_overview(groups_map):
@@ -1645,11 +1661,9 @@ def tutor_groups_mode(roster, tutor):
     if not visible:
         st.info(
             "Hələ müraciət edən tələbə yoxdur. "
-            "Tələbəni aşağıdakı axtarış bölməsindən tapıb müraciət əlavə edə bilərsiniz."
+            "Tələbə əlavə et düyməsi ilə tapıb müraciət əlavə edə bilərsiniz."
         )
         return
-
-    export_button(roster)
 
     group = st.session_state.get("t_group")
     fin = st.session_state.get("t_fin")
@@ -1676,94 +1690,82 @@ def tutor_groups_mode(roster, tutor):
     group_view(group, members)
 
 
-def tutor_group_pick_mode(roster, tutor):
-    """Tyutor qrup nömrəsini yazır, həmin qrupdakı tələbələr arasından seçir (müraciəti olmayanlar da daxil)."""
-    st.markdown('<div class="section">Qrup nömrəsi ilə tələbə seçimi</div>', unsafe_allow_html=True)
-    with st.form("t_group_search"):
-        g_in = st.text_input("Qrup nömrəsi", placeholder="Məsələn: 101")
-        searched = st.form_submit_button("Qrupu tap", type="primary")
+def _search_norm(text):
+    """Axtarış üçün: İ / I / ı fərqlənmir, böyük-kiçik hərf fərqlənmir."""
+    t = str(text or "")
+    for ch in ("İ", "I", "ı"):
+        t = t.replace(ch, "i")
+    return t.lower().strip()
 
-    if searched:
-        key = norm_group(g_in)
-        match = next((g for g in roster if norm_group(g) == key), None)
-        st.session_state.pop("t_pick_fin", None)
-        if not key:
-            st.session_state.pop("t_pick_group", None)
-            st.warning("Qrup nömrəsini daxil edin.")
-        elif match is None:
-            st.session_state.pop("t_pick_group", None)
-            st.error("Bu qrup nömrəsi ilə sizin tələbəniz tapılmadı.")
-        else:
-            st.session_state["t_pick_group"] = match
 
-    group = st.session_state.get("t_pick_group")
-    if group not in roster:
-        st.session_state.pop("t_pick_group", None)
-        st.caption("Qrup nömrəsini yazın, sonra həmin qrupdan tələbəni seçin.")
+def search_students(members, query):
+    """Qrup nömrəsi (tam uyğunluq), FIN kodu və ya ad-soyad (sözlərin hamısı) üzrə tapır."""
+    q = _search_norm(query)
+    if not q:
+        return []
+    words = q.split()
+    found = []
+    for m in members:
+        s = m["student"]
+        hay = _search_norm(f'{s["name"]} {s["fin"]}')
+        if q == _search_norm(s["group"]) or all(w in hay for w in words):
+            found.append(m)
+    found.sort(key=lambda m: (_search_norm(m["student"]["group"]) != q, m["student"]["name"].lower()))
+    return found
+
+
+def toggle_add_panel():
+    st.session_state["t_add_open"] = not st.session_state.get("t_add_open", False)
+
+
+def tutor_add_student_panel(roster, tutor):
+    """Tələbə əlavə et: bir axtarış yeri (qrup, FIN və ya ad-soyad), sonra seçim və müraciət formu."""
+    members = [m for ms in roster.values() for m in ms]
+
+    st.markdown('<div class="section">Tələbə axtarışı</div>', unsafe_allow_html=True)
+    query = st.text_input(
+        "Qrup nömrəsi, FIN kodu və ya ad-soyad",
+        key="t_add_q",
+        placeholder="Məsələn: 130, 6WVF8DL və ya Abasov",
+    )
+    if not _search_norm(query):
+        st.caption("Qrup nömrəsi, FIN kodu və ya adın bir hissəsini yazın. Nəticədən tələbəni seçib müraciət əlavə edə bilərsiniz.")
         return
 
-    members = sorted(roster[group], key=lambda m: m["student"]["name"].lower())
-    labels = {m["student"]["fin"].upper(): f'{m["student"]["name"]} · {m["student"]["fin"]}' for m in members}
+    matches = search_students(members, query)
+    if not matches:
+        st.info("Bu axtarışa uyğun tələbə tapılmadı. Yalnız sizin tələbə siyahınızdakı tələbələr göstərilir.")
+        return
+
+    shown = matches[:15]
+    if len(matches) > 15:
+        st.caption(f"{len(matches)} nəticə tapıldı, ilk 15-i göstərilir. Axtarışı dəqiqləşdirin.")
+
+    labels = {
+        m["student"]["fin"].upper(): f'{m["student"]["name"]} · Qrup {m["student"]["group"] or "—"} · {m["student"]["fin"]}'
+        for m in shown
+    }
     pick = st.selectbox(
-        "Tələbə",
+        f"Tələbə seçin ({len(shown)})",
         options=list(labels),
-        index=None,
+        index=0 if len(shown) == 1 else None,
         format_func=lambda f: labels[f],
-        placeholder="Tələbə seçin",
-        key="t_pick_fin",
+        placeholder="Nəticədən tələbəni seçin",
+        key="t_add_pick_" + _search_norm(query),
     )
     if not pick:
         return
-    member = next(m for m in members if m["student"]["fin"].upper() == pick)
+    member = next(m for m in shown if m["student"]["fin"].upper() == pick)
     student_detail(member, tutor)
-
-
-def tutor_fin_mode(roster, tutor):
-    # Yalnız tutorun öz tələbələri (başqasının tələbəsi bu lüğətdə yoxdur)
-    by_fin = {
-        m["student"]["fin"].upper(): m
-        for members in roster.values()
-        for m in members
-    }
-
-    st.markdown('<div class="section">FIN ilə tələbə axtarışı</div>', unsafe_allow_html=True)
-    with st.form("t_fin_search"):
-        fin_in = st.text_input("Tələbənin FIN kodu", placeholder="FIN kodunu daxil edin")
-        searched = st.form_submit_button("Axtar", type="primary")
-
-    if searched:
-        fin_n = fin_in.strip().upper()
-        if not fin_n:
-            st.session_state.pop("t_search_fin", None)
-            st.warning("FIN kodunu daxil edin.")
-        elif fin_n not in by_fin:
-            st.session_state.pop("t_search_fin", None)
-            st.error(
-                "Bu FIN kodu ilə tələbə tapılmadı. "
-                "Yalnız sizin tələbə siyahınızda olan tələbələri axtara bilərsiniz."
-            )
-        else:
-            st.session_state["t_search_fin"] = fin_n
-
-    fin = st.session_state.get("t_search_fin")
-    if not fin or fin not in by_fin:
-        st.session_state.pop("t_search_fin", None)
-        st.caption(
-            "Tələbənin FIN kodunu yazaraq məlumatlarına baxa, "
-            "ona müraciət yarada və ya parolunu sıfırlaya bilərsiniz."
-        )
-        return
-
-    student_detail(by_fin[fin], tutor, back_label="✕ Axtarışı bağla", back_cb=clear_fin_search)
 
 
 # ---------- Tyutor: müraciət məlumatının Excel-ə yüklənməsi ----------
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 APPLICATION_XLSX_HEADERS = [
-    "Fin kod", "Tələbənin S.A.A", "İxtisas", "Kurs", "Qrup", "Bölmə", "Ödəniş forması",
-    "Fənn", "Semestr", "Kredit", "Tarix", "Giriş balı", "İmtahanda topladığı bal",
-    "Nəticə", "Müraciətin statusu", "Ödənişin qəbzi", "25% or Gəlmədi",
+    "Müraciət qeydiyyat tarixi", "Fin kod", "Tələbənin S.A.A", "İxtisas", "Kurs", "Qrup", "Bölmə",
+    "Ödəniş forması", "Fənn", "Semestr", "Kredit", "Tarix", "Giriş balı",
+    "İmtahanda topladığı bal", "Nəticə", "Müraciətin statusu",
 ]
 
 
@@ -1775,7 +1777,7 @@ def _xlsx_safe(value):
 
 
 def application_export_rows(roster):
-    """Yalnız müraciət edən tələbələrin bütün müraciət sətirləri (qrup və ad sırası ilə)."""
+    """Yalnız müraciət edən tələbələrin müraciət sətirləri (qrup və ad sırası ilə)."""
     rows = []
     for g in sorted(roster, key=natural_key):
         applicants = sorted((m for m in roster[g] if m["apps"]), key=lambda m: m["student"]["name"].lower())
@@ -1783,10 +1785,9 @@ def application_export_rows(roster):
             s = m["student"]
             for a in m["apps"]:
                 rows.append([
-                    s["fin"], s["name"], s["specialty"], s["course"], s["group"], s["language"],
-                    s["payment_form"], a["subject"], a["semester"], a["credits"], a["date"],
-                    a["entry_score"], a["exam_score"], a["result"], a["status"], a["receipt"],
-                    app_kind(a),
+                    a["date"], s["fin"], s["name"], s["specialty"], s["course"], s["group"],
+                    s["language"], s["payment_form"], a["subject"], a["semester"], a["credits"],
+                    a["exam_date"], a["entry_score"], a["exam_score"], a["result"], a["status"],
                 ])
     return [[_xlsx_safe(v) for v in row] for row in rows]
 
@@ -1853,17 +1854,25 @@ def tutor_page(tutor_name):
         (sum(1 for a in all_apps if a["status"] == STATUS_APPROVED), "Təsdiqlənmiş"),
     ])
 
-    # 1. Müraciət edən tələbələrin qrupları (birinci yer)
+    # Excel yükləmə və tələbə əlavə et: yan-yana
+    c_xlsx, c_add = st.columns(2)
+    with c_xlsx:
+        export_button(roster)
+    with c_add:
+        opened = st.session_state.get("t_add_open", False)
+        st.button(
+            "✕ Axtarışı bağla" if opened else "➕ Tələbə əlavə et",
+            key="t_add_toggle",
+            on_click=toggle_add_panel,
+            use_container_width=True,
+        )
+    if st.session_state.get("t_add_open", False):
+        tutor_add_student_panel(roster, tutor)
+
+    # Müraciət edən tələbələrin qrupları
+    st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
     tutor_groups_mode(roster, tutor)
 
-    # 2. Tələbə axtarışı: qrup nömrəsi və ya FIN ilə, müraciəti olmayanlara da müraciət əlavə etmək olar
-    st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
-    st.markdown('<div class="section">Tələbə axtarışı</div>', unsafe_allow_html=True)
-    mode = choice_buttons(TUTOR_MODES, "t_mode")
-    if mode == TUTOR_MODES[0]:
-        tutor_group_pick_mode(roster, tutor)
-    else:
-        tutor_fin_mode(roster, tutor)
 
 # ---------- Əsas axın ----------
 
