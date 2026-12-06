@@ -6,8 +6,6 @@ import json
 import math
 import mimetypes
 import re
-import secrets as _secrets
-import time
 from collections import defaultdict
 from datetime import datetime
 from html import escape
@@ -624,7 +622,6 @@ NOTE_PARDON = "1 bal bağışlanma"     # giriş + imtahan = 50 və imtahan ≥ 
 NOTE_PASS = "Keçdi"                  # cəm 51 və yuxarı (E–A) və kəsilmə/kod yoxdur
 NOTE_SEP = " · "
 PASS_MIN_EXAM = 17
-MAX_SCORE = 50                       # giriş və imtahan balı: 0–50 daxil olmaqla
 GRADE_BANDS = [(91, "A"), (81, "B"), (71, "C"), (61, "D"), (51, "E")]
 CODE_OPTIONS = [NOTE_ABSENT, NOTE_VIOLATION]
 CODE_CHOICES = [""] + CODE_OPTIONS   # boş = heç biri; eyni anda yalnız biri seçilir
@@ -939,7 +936,7 @@ def render_pw_reveal(chk_key):
     return show
 
 
-def handle_student_login(fin_raw, pw_raw, remember=False):
+def handle_student_login(fin_raw, pw_raw):
     fin = str(fin_raw or "").strip().upper()
     pw = str(pw_raw or "").strip()
     st.session_state["login_msg"] = None
@@ -960,7 +957,6 @@ def handle_student_login(fin_raw, pw_raw, remember=False):
 
     if check_student_password(stored, pw):
         st.session_state.update(role="student", fin=fin, login_msg=None)
-        remember_login("student", fin, remember)
         st.rerun()
     st.session_state["login_msg"] = ("wrong", "")
 
@@ -1014,11 +1010,9 @@ def student_login_panel():
     with st.form("student_login_form"):
         fin_in = st.text_input("FİN kodu", key="login_fin_in", placeholder="FİN kodunuzu yazın")
         pw_in = st.text_input("Şifrə", key="login_pw_in", placeholder="Şifrənizi yazın")
-        remember = st.checkbox("Bu cihazda məni yadda saxla (30 gün)", key="student_remember",
-                               help="Növbəti dəfə avtomatik daxil olarsınız. Şifrə brauzerdə saxlanılmır.")
         go = st.form_submit_button("🔓 Daxil ol", type="primary", use_container_width=True)
     if go:
-        handle_student_login(fin_in, pw_in, remember)
+        handle_student_login(fin_in, pw_in)
     show_login_message()
 
 
@@ -1027,130 +1021,13 @@ def tutor_login_panel():
     render_pw_reveal("tutor_pw_show")
     with st.form("tutor_login_form"):
         code = st.text_input("Tyutor kodu", key="tutor_pw_in", placeholder="Tyutor kodunuzu daxil edin")
-        remember = st.checkbox("Bu cihazda məni yadda saxla (30 gün)", key="tutor_remember",
-                               help="Növbəti dəfə avtomatik daxil olarsınız. Kod brauzerdə saxlanılmır.")
         ok = st.form_submit_button("🔐 Daxil ol", type="primary", use_container_width=True)
     if ok:
         name = check_tutor_login(code)
         if name:
             st.session_state.update(role="tutor", tutor_name=name)
-            remember_login("tutor", name, remember)
             st.rerun()
         st.error("❌ Tyutor kodu yanlışdır!")
-
-
-# ---------- Cihazı yadda saxla (parol brauzerdə saxlanılmır; imzalı, müddətli token) ----------
-REMEMBER_DAYS = 30
-COOKIE_NAMES = {"student": "imt_student", "tutor": "imt_tutor"}
-
-
-@st.cache_resource
-def remember_secret():
-    """Token imzası üçün açar. st.secrets-də REMEMBER_KEY varsa o, yoxdursa proses başlayanda təsadüfi."""
-    try:
-        configured = str(st.secrets.get("REMEMBER_KEY", "") or "")
-    except Exception:
-        configured = ""
-    return configured or _secrets.token_hex(32)
-
-
-def _password_fingerprint(role, ident):
-    """Şifrənin izi (hash-ın SHA-256-sı). Parol dəyişəndə köhnə token etibarsız olur."""
-    if role == "student":
-        stored = db.get_password_hash(ident)
-        if not stored or password_state(stored) == "empty":
-            return None
-        source = stored
-    else:
-        tutor = find_tutor(ident)
-        if not tutor:
-            return None
-        source = tutor["password"]
-    return hashlib.sha256(str(source).encode("utf-8")).hexdigest()
-
-
-def _sign(payload, fingerprint):
-    key = remember_secret().encode("utf-8")
-    return hmac.new(key, f"{payload}|{fingerprint}".encode("utf-8"), hashlib.sha256).hexdigest()
-
-
-def make_remember_token(role, ident, now=None):
-    """role|ident|bitmə_vaxtı imzalanır. Parol token-də yazılmır."""
-    fingerprint = _password_fingerprint(role, ident)
-    if fingerprint is None:
-        return None
-    expires = int((time.time() if now is None else now) + REMEMBER_DAYS * 86400)
-    payload = f"{role}|{ident}|{expires}"
-    body = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
-    return f"{body}.{_sign(payload, fingerprint)}"
-
-
-def verify_remember_token(token, role):
-    """Düzgündürsə FIN (tələbə) və ya tyutor adı; əks halda None."""
-    try:
-        body, sig = str(token).rsplit(".", 1)
-        payload = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode("utf-8")
-        token_role, rest = payload.split("|", 1)
-        ident, expires = rest.rsplit("|", 1)
-        if token_role != role or int(expires) < time.time():
-            return None
-        fingerprint = _password_fingerprint(role, ident)
-        if fingerprint is None or not hmac.compare_digest(_sign(payload, fingerprint), sig):
-            return None
-        return ident
-    except Exception:
-        return None
-
-
-def auto_login_from_cookie():
-    """Cihaz yadda saxlanıbsa və token düzgündürsə, giriş səhifəsi göstərilmir."""
-    if st.session_state.get("_suppress_auto"):
-        return False
-    try:
-        cookies = st.context.cookies
-    except Exception:
-        return False
-    for role in ("student", "tutor"):
-        ident = verify_remember_token(cookies.get(COOKIE_NAMES[role]) or "", role)
-        if ident:
-            if role == "student":
-                st.session_state.update(role="student", fin=ident, login_msg=None)
-            else:
-                st.session_state.update(role="tutor", tutor_name=ident)
-            return True
-    return False
-
-
-def cookie_js(name, value, max_age):
-    """Brauzerdə cookie yazan və ya silən kiçik skript (görünməz iframe-də işləyir)."""
-    return (
-        "<script>(function(){"
-        "var s='" + name + "=" + value + "; max-age=" + str(max_age) + "; path=/; SameSite=Lax';"
-        "try{window.parent.document.cookie=s;}catch(e){document.cookie=s;}"
-        "})();</script>"
-    )
-
-
-def remember_login(role, ident, remember):
-    """Uğurlu girişdən sonra: yadda saxlanırsa cookie yazılır, yoxdursa köhnə cookie silinir."""
-    st.session_state.pop("_suppress_auto", None)
-    token = make_remember_token(role, ident) if remember else None
-    if token:
-        st.session_state["_cookie_js"] = cookie_js(COOKIE_NAMES[role], token, REMEMBER_DAYS * 86400)
-    else:
-        st.session_state["_cookie_js"] = cookie_js(COOKIE_NAMES[role], "", 0)
-
-
-def forget_devices():
-    """Çıxışda hər iki cookie silinir və avtomatik giriş bu sessiyada dayandırılır."""
-    st.session_state["_cookie_js"] = "".join(cookie_js(n, "", 0) for n in COOKIE_NAMES.values())
-    st.session_state["_suppress_auto"] = True
-
-
-def flush_cookie_js():
-    js = st.session_state.pop("_cookie_js", None)
-    if js:
-        components.html(js, height=0)
 
 
 def login_page():
@@ -1613,14 +1490,6 @@ def code_selection(row, exam_text, exam_cell_text):
     return [value] if value in CODE_OPTIONS else []
 
 
-def score_range_error(field, typed):
-    """Bal 0–50 aralığından kənardırsa: tutorun adı, yazdığı rəqəm və hansı xananın səhv olduğu."""
-    tutor = st.session_state.get("tutor_name") or ""
-    greet = f"Hörmətli {tutor}, " if tutor else ""
-    return (f"{greet}{field} 0-dan {MAX_SCORE}-yə qədər (daxil olmaqla) ola bilər. "
-            f"Siz {typed} yazmısınız, bu bal saxlanılmadı.")
-
-
 def save_application(app):
     """Hər dəyişiklikdə işə düşür. Yazma arxa planda gedir, ekran dərhal yenilənir.
     Bal yalnız təsdiqlənmiş müraciətdə yazılır."""
@@ -1634,17 +1503,11 @@ def save_application(app):
         entry = to_number(entry_text)
         if entry_text and entry is None:
             errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
-        if entry is not None and not (0 <= entry <= MAX_SCORE):
-            errors.append(score_range_error("giriş balı", entry_text))
         exam_text = str(st.session_state.get(_wk("exam", row), "") or "")
         codes = code_selection(row, exam_text, app.get("exam_score"))
         exam_cell, exam_error = build_exam_cell(codes, exam_text)
         if exam_error:
             errors.append(exam_error)
-        if not codes and not exam_error:
-            exam_number = to_number(exam_text)
-            if exam_number is not None and not (0 <= exam_number <= MAX_SCORE):
-                errors.append(score_range_error("imtahan balı", exam_text.strip()))
         if not errors:
             flags, exam = exam_facts(exam_cell)
             result, note = evaluate_exam(entry, exam, flags)
@@ -1656,7 +1519,6 @@ def save_application(app):
         errors.append("Bu statusa keçid mümkün deyil.")
     if errors:
         st.session_state[f"err_{row}"] = " ".join(errors)
-        st.session_state[f"ver_{row}"] = st.session_state.get(f"ver_{row}", 0) + 1   # xanalar saxlanmış dəyərə qayıtsın
         return
 
     desired["status"] = new_status
@@ -1692,7 +1554,7 @@ def application_editor(app):
         disabled=not approved,
         on_change=save_application,
         args=(app,),
-        help=f"0–{MAX_SCORE} arası rəqəm yazın. Yazıb Enter basın və ya başqa xanaya keçin.",
+        help="Yazıb Enter basın və ya başqa xanaya keçin.",
     )
     c2.text_input(
         "İmtahanda topladığı bal",
@@ -1701,7 +1563,7 @@ def application_editor(app):
         disabled=(not approved) or bool(codes_now),
         on_change=save_application,
         args=(app,),
-        help=f"0–{MAX_SCORE} arası rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.",
+        help="Rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.",
     )
     st.selectbox(
         "Xüsusi hal (imtahan)",
@@ -2120,16 +1982,15 @@ def build_applications_xlsx(rows, password=None):
         ws.column_dimensions[get_column_letter(i)].width = 22
 
     ent, exm = col["entry_score"], col["exam_score"]
-    dv_entry = DataValidation(type="decimal", operator="between", formula1="0", formula2=str(MAX_SCORE),
+    dv_entry = DataValidation(type="decimal", operator="greaterThanOrEqual", formula1="0",
                               allow_blank=True, showErrorMessage=True,
-                              errorTitle="Yanlış dəyər",
-                              error=f"Giriş balı 0-dan {MAX_SCORE}-yə qədər rəqəm olmalıdır.")
+                              errorTitle="Yanlış dəyər", error="Giriş balını rəqəm kimi yazın.")
     dv_exam = DataValidation(
         type="custom",
-        formula1=(f'OR(AND(ISNUMBER({exm}2),{exm}2>=0,{exm}2<={MAX_SCORE}),{exm}2="",'
-                  f'ISNUMBER(SEARCH("{NOTE_ABSENT}",{exm}2)),ISNUMBER(SEARCH("{NOTE_VIOLATION}",{exm}2)))'),
+        formula1=(f'OR(ISNUMBER({exm}2),{exm}2="",ISNUMBER(SEARCH("{NOTE_ABSENT}",{exm}2)),'
+                  f'ISNUMBER(SEARCH("{NOTE_VIOLATION}",{exm}2)))'),
         allow_blank=True, showErrorMessage=True, errorTitle="Yanlış dəyər",
-        error=f"İmtahan balı 0-dan {MAX_SCORE}-yə qədər rəqəm olmalıdır, ya da '{NOTE_ABSENT}' və ya '{NOTE_VIOLATION}' yazın.",
+        error=f"İmtahan balını rəqəm kimi yazın, ya da '{NOTE_ABSENT}' və ya '{NOTE_VIOLATION}' yazın.",
     )
     ws.add_data_validation(dv_entry)
     dv_entry.add(f"{ent}2:{ent}{last}")
@@ -2246,15 +2107,13 @@ def main():
         st.error("Tətbiq köhnə sheets.py ilə işləyir. Yeni sheets.py faylını yükləyin və tətbiqi yenidən başladın.")
         return
 
-    flush_cookie_js()
-    if st.session_state.get("role") is None and not auto_login_from_cookie():
+    if st.session_state.get("role") is None:
         login_page()
         return
 
     _, out = st.columns([6, 1])
     if out.button("Çıxış"):
         st.session_state.clear()
-        forget_devices()
         st.rerun()
 
     if st.session_state["role"] == "student":
