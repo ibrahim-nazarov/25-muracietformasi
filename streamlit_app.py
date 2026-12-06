@@ -251,11 +251,15 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
 [data-testid="stMultiSelect"] [data-baseweb="tag"] svg { fill: #FFFFFF !important; }
 
 /* Bildirişlər (info / success / warning / error): açıq fon, tünd mətn */
-[data-testid="stAlert"] { background-color: #FFFFFF !important; border: 1px solid var(--line) !important; border-radius: 14px !important; }
+/* Bildirişlər: hər şey ağ fonda, mətn tünd; yalnız rəng zolağı fərqlənir */
+[data-testid="stAlert"], [data-testid="stAlertContainer"] { background-color: #FFFFFF !important; border: 1px solid var(--line) !important; border-radius: 14px !important; }
+[data-testid="stAlert"] * { background-color: transparent !important; color: var(--ink) !important; -webkit-text-fill-color: var(--ink) !important; }
 [data-testid="stAlertContentInfo"] { background-color: #EFF6FF !important; }
 [data-testid="stAlertContentSuccess"] { background-color: #ECFDF5 !important; }
 [data-testid="stAlertContentWarning"] { background-color: #FFFBEB !important; }
 [data-testid="stAlertContentError"] { background-color: #FEF2F2 !important; }
+/* Kömək (?) pəncərəsi: ağ fon, tünd mətn */
+[data-baseweb="tooltip"], [data-baseweb="tooltip"] *, [data-testid="stTooltipContent"], [data-testid="stTooltipContent"] *, [role="tooltip"], [role="tooltip"] * { background-color: #FFFFFF !important; color: var(--ink) !important; -webkit-text-fill-color: var(--ink) !important; }
 [data-testid="stAlert"] p, [data-testid="stAlert"] span, [data-testid="stAlert"] div, [data-testid="stAlert"] li { color: var(--ink) !important; }
 
 /* Düymələr */
@@ -609,25 +613,16 @@ def fmt_number(value):
 # İmtahan balı xanasında (Sheet-də və Excel-də) ya rəqəm olur, ya da kod:
 # "Gəlmədi", "i/q pozub" və ya hər ikisi ("Gəlmədi, i/q pozub").
 # İmtahan qeydi və Nəticə həmin xanadan avtomatik hesablanır.
+# Nəticə formatı: "cəm/hərf" (məsələn 51/E). Gəlmədi və ya i/q pozub, ya da 17-dən aşağı imtahan balı: "F".
 
 NOTE_ABSENT = "Gəlmədi"              # imtahana gəlməyib
 NOTE_VIOLATION = "i/q pozub"         # intizam (i/q) pozuntusu
 NOTE_CUT = "Kəsildi"                 # imtahan balı 17-dən aşağıdır
-NOTE_PARDON = "1 bal bağışlanma"     # giriş + imtahan = 50 və imtahan ≥ 17 (yalnız qiymətləndirilən halda)
+NOTE_PARDON = "1 bal bağışlanma"     # giriş + imtahan = 50 və imtahan ≥ 17 (yalnız qiymət veriləndə)
 NOTE_SEP = " · "
 PASS_MIN_EXAM = 17
 GRADE_BANDS = [(91, "A"), (81, "B"), (71, "C"), (61, "D"), (51, "E")]
-
-SPECIAL_NONE = "Yoxdur"
-SPECIAL_ABSENT = NOTE_ABSENT
-SPECIAL_VIOLATION = NOTE_VIOLATION
-SPECIAL_BOTH = "Gəlmədi və i/q pozub"
-SPECIAL_OPTIONS = [SPECIAL_NONE, SPECIAL_ABSENT, SPECIAL_VIOLATION, SPECIAL_BOTH]
-SPECIAL_CELL = {
-    SPECIAL_ABSENT: NOTE_ABSENT,
-    SPECIAL_VIOLATION: NOTE_VIOLATION,
-    SPECIAL_BOTH: f"{NOTE_ABSENT}, {NOTE_VIOLATION}",
-}
+CODE_OPTIONS = [NOTE_ABSENT, NOTE_VIOLATION]
 
 
 def exam_facts(cell):
@@ -643,27 +638,21 @@ def exam_facts(cell):
     return [], to_number(cell)
 
 
-def special_from_cell(cell):
-    """İmtahan xanasındakı koda uyğun 'Xüsusi hal' seçimi."""
-    flags, _ = exam_facts(cell)
-    if NOTE_ABSENT in flags and NOTE_VIOLATION in flags:
-        return SPECIAL_BOTH
-    if NOTE_ABSENT in flags:
-        return SPECIAL_ABSENT
-    if NOTE_VIOLATION in flags:
-        return SPECIAL_VIOLATION
-    return SPECIAL_NONE
+def codes_from_cell(cell):
+    """İmtahan xanasındakı kodlar (seçim qutusu üçün)."""
+    return exam_facts(cell)[0]
 
 
-def build_exam_cell(special, exam_text):
-    """Seçim və bal mətnindən İmtahan balı xanasına yazılacaq mətn. Qaytarır: (mətn, xəta)."""
-    if special in SPECIAL_CELL:
-        return SPECIAL_CELL[special], None
+def build_exam_cell(codes, exam_text):
+    """Seçilən kodlardan və ya bal mətnindən İmtahan balı xanasına yazılacaq mətn. Qaytarır: (mətn, xəta)."""
+    chosen = [c for c in CODE_OPTIONS if c in (codes or [])]
+    if chosen:
+        return ", ".join(chosen), None
     raw = str(exam_text or "").strip()
     if not raw:
         return "", None
     if exam_facts(raw)[0]:
-        return "", "Gəlmədi və ya i/q pozub üçün yuxarıdakı 'Xüsusi hal' seçimindən istifadə edin."
+        return "", "Gəlmədi və ya i/q pozub üçün yuxarıdakı seçimdən istifadə edin."
     number = to_number(raw)
     if number is None:
         return "", "İmtahan balını rəqəm kimi yazın (məsələn 72 və ya 72,5)."
@@ -690,7 +679,8 @@ def evaluate_exam(entry, exam, flags):
     elif flags or cut:
         result = "F"
     elif entry is not None and exam is not None:
-        result = grade_for(round(entry + exam + (1 if pardon else 0), 6))
+        total = round(entry + exam + (1 if pardon else 0), 6)
+        result = f"{fmt_number(total)}/{grade_for(total)}"
     else:
         result = ""
     return result, note
@@ -1470,75 +1460,70 @@ def status_summary_html(app):
     )
 
 
-def save_application(app):
-    """Hər dəyişiklikdə yazır. İmtahan xanası, Nəticə və İmtahan qeydi buradan hesablanır."""
-    row = app["row"]
-    entry_text = str(st.session_state.get(f"entry_{row}", "") or "").strip()
-    entry = to_number(entry_text)
-    special = st.session_state.get(f"special_{row}", special_from_cell(app.get("exam_score")))
-    new_status = st.session_state.get(f"status_{row}", app["status"])
+def _wk(name, row):
+    """Widget açarı. Xəta olanda versiya artır ki, widgetlər məlumatdan yenidən qurulsun."""
+    return f"{name}_{row}_{st.session_state.get(f'ver_{row}', 0)}"
 
+
+def save_application(app):
+    """Hər dəyişiklikdə işə düşür. Yazma arxa planda gedir, ekran dərhal yenilənir.
+    Bal yalnız təsdiqlənmiş müraciətdə yazılır."""
+    row = app["row"]
+    app = db.with_pending(app)
     errors = []
-    if entry_text and entry is None:
-        errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
-    exam_cell, exam_error = build_exam_cell(special, st.session_state.get(f"exam_{row}", ""))
-    if exam_error:
-        errors.append(exam_error)
+    desired = {}
+
+    if app["status"] == STATUS_APPROVED:
+        entry_text = str(st.session_state.get(_wk("entry", row), "") or "").strip()
+        entry = to_number(entry_text)
+        if entry_text and entry is None:
+            errors.append("Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).")
+        codes = st.session_state.get(_wk("codes", row), codes_from_cell(app.get("exam_score")))
+        exam_cell, exam_error = build_exam_cell(codes, st.session_state.get(_wk("exam", row), ""))
+        if exam_error:
+            errors.append(exam_error)
+        if not errors:
+            flags, exam = exam_facts(exam_cell)
+            result, note = evaluate_exam(entry, exam, flags)
+            desired = {"entry_score": fmt_number(entry), "exam_score": exam_cell,
+                       "result": result, "exam_note": note}
+
+    new_status = st.session_state.get(_wk("status", row), app["status"])
     if new_status not in allowed_statuses(app["status"]):
         errors.append("Bu statusa keçid mümkün deyil.")
     if errors:
         st.session_state[f"err_{row}"] = " ".join(errors)
         return
 
-    flags, exam = exam_facts(exam_cell)
-    result, note = evaluate_exam(entry, exam, flags)
-    desired = {
-        "entry_score": fmt_number(entry),
-        "exam_score": exam_cell,
-        "result": result,
-        "exam_note": note,
-        "status": new_status,
-    }
+    desired["status"] = new_status
     updates = {k: v for k, v in desired.items() if str(v) != str(app.get(k, "") or "")}
-    if not updates:
-        return
-
-    try:
-        db.update_application(row, updates)
-    except Exception as e:
-        st.session_state[f"err_{row}"] = f"Saxlanmadı. Səbəb: {type(e).__name__}: {str(e)[:300]}"
-        return
-
-    if "status" in updates:
-        st.session_state[f"flash_{row}"] = f"Status yeniləndi: {TUTOR_STATUS_LABEL.get(new_status, new_status)}"
-    else:
-        st.session_state[f"flash_{row}"] = "Dəyişikliklər yadda saxlanıldı."
+    if updates:
+        db.queue_application_update(row, updates, label=f"{app['name']} · {app['subject']}")
 
 
 def application_editor(app):
-    """Balları, xüsusi halı və statusu göstərir. Yadda saxla düyməsi yoxdur, dəyişiklik dərhal yazılır."""
+    """Giriş və imtahan balı, xüsusi hal və status. Dəyişiklik dərhal qəbul olunur."""
     row = app["row"]
+    approved = app["status"] == STATUS_APPROVED
     current = app["status"] if app["status"] in STATUSES else STATUS_RECEIVED
     options = allowed_statuses(current)
 
     err = st.session_state.pop(f"err_{row}", None)
     if err:
         st.error(err)
-    flash = st.session_state.pop(f"flash_{row}", None)
-    if flash:
-        st.success(flash)
 
     st.markdown(status_summary_html(app), unsafe_allow_html=True)
 
-    special_default = special_from_cell(app.get("exam_score"))
+    cell_codes = codes_from_cell(app.get("exam_score"))
     _, exam_default = exam_facts(app.get("exam_score"))
-    special_now = st.session_state.get(f"special_{row}", special_default)
+    codes_now = st.session_state.get(_wk("codes", row), cell_codes)
 
     c1, c2 = st.columns(2)
     c1.text_input(
         "Giriş balı",
         value=app["entry_score"],
-        key=f"entry_{row}",
+        key=_wk("entry", row),
+        disabled=not approved,
         on_change=save_application,
         args=(app,),
         help="Yazıb Enter basın və ya başqa xanaya keçin.",
@@ -1546,41 +1531,43 @@ def application_editor(app):
     c2.text_input(
         "İmtahanda topladığı bal",
         value=fmt_number(exam_default),
-        key=f"exam_{row}",
+        key=_wk("exam", row),
+        disabled=(not approved) or bool(codes_now),
         on_change=save_application,
         args=(app,),
-        disabled=special_now != SPECIAL_NONE,
-        help="Rəqəm yazın. Gəlmədi və ya i/q pozub olduqda aşağıdakı 'Xüsusi hal' seçilir.",
+        help="Rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.",
     )
-    st.selectbox(
+    st.multiselect(
         "Xüsusi hal (imtahan)",
-        SPECIAL_OPTIONS,
-        index=SPECIAL_OPTIONS.index(special_default),
-        key=f"special_{row}",
+        CODE_OPTIONS,
+        default=cell_codes,
+        key=_wk("codes", row),
+        disabled=not approved,
         on_change=save_application,
         args=(app,),
-        help="Gəlmədi və ya i/q pozub seçsəniz, imtahan balı boşalır və İmtahan qeydinə avtomatik yazılır.",
+        help="Gəlmədi və i/q pozub hər ikisini birdən seçə bilərsiniz.",
     )
 
-    # Canlı önizləmə: yazılmış dəyərlərə görə nəticə və qeyd
-    entry_now = to_number(st.session_state.get(f"entry_{row}", app["entry_score"]))
-    exam_text_now = st.session_state.get(f"exam_{row}", fmt_number(exam_default))
-    cell_now, _ = build_exam_cell(special_now, exam_text_now)
-    flags_now, exam_now = exam_facts(cell_now)
-    res_now, note_now = evaluate_exam(entry_now, exam_now, flags_now)
-    st.caption(f"Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}")
+    if not approved:
+        st.caption("Giriş və imtahan balı yalnız təsdiqlənmiş müraciətdə yazılır.")
+    else:
+        entry_now = to_number(st.session_state.get(_wk("entry", row), app["entry_score"]))
+        exam_text_now = st.session_state.get(_wk("exam", row), fmt_number(exam_default))
+        cell_now, _ = build_exam_cell(codes_now, exam_text_now)
+        flags_now, exam_now = exam_facts(cell_now)
+        res_now, note_now = evaluate_exam(entry_now, exam_now, flags_now)
+        st.caption(f"Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}")
 
-    # Yalnız bir seçim varsa (təsdiq və ya ləğv olunub) siyahı bağlı olur
     st.selectbox(
         "Müraciətin statusu",
         options,
         index=options.index(current),
-        key=f"status_{row}",
+        key=_wk("status", row),
         format_func=lambda s: TUTOR_STATUS_LABEL.get(s, s),
         on_change=save_application,
         args=(app,),
         disabled=len(options) == 1,
-        help="Status yalnız irəli dəyişir. Seçdiyiniz kimi dərhal yadda saxlanılır.",
+        help="Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur.",
     )
     if len(options) == 1:
         st.caption("Bu müraciətin statusu artıq son vəziyyətdədir və dəyişdirilə bilməz.")
@@ -1849,8 +1836,19 @@ def tutor_add_student_panel(roster, tutor):
 # ---------- Tyutor: müraciət məlumatının Excel-ə yüklənməsi ----------
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-EDITABLE_EXPORT_KEYS = ("entry_score", "exam_score")   # Excel-də yalnız bunlar əl ilə yazılır
-NUMERIC_EXPORT_KEYS = ("entry_score", "credits")          # Excel-də rəqəm kimi yazılır
+# Tyutorun Excel-də gördüyü sütunlar (yalnız bunlar, bu sıra ilə)
+EXCEL_KEYS = ("name", "specialty", "course", "group", "division", "payment_form", "subject",
+              "semester", "credits", "exam_date", "entry_score", "exam_score", "result",
+              "status", "kind", "exam_note")
+NUMERIC_EXPORT_KEYS = ("entry_score", "credits")       # rəqəm kimi yazılır
+EDITABLE_EXPORT_KEYS = ("entry_score", "exam_score")  # Excel-də yalnız bunlar əl ilə yazılır
+REQUIRED_SHEET_KEYS = ("kind", "exam_note", "result", "status", "entry_score", "exam_score")
+
+
+def sheets_ready():
+    """sheets.py köhnədirsə (yeni sütun və ya funksiya yoxdursa) tətbiq aydın xəbər verir."""
+    return (all(k in db.APP_COLS for k in REQUIRED_SHEET_KEYS)
+            and hasattr(db, "queue_application_update"))
 
 
 def _xlsx_safe(value):
@@ -1861,16 +1859,16 @@ def _xlsx_safe(value):
 
 
 def application_export_rows(roster):
-    """Müraciət edən tələbələrin sətirləri (qrup və ad sırası ilə). Nəticə və İmtahan qeydi Excel-də hesablanır."""
+    """Yalnız təsdiqlənmiş müraciətlər (qrup və ad sırası ilə)."""
     rows = []
     for g in sorted(roster, key=natural_key):
         applicants = sorted((m for m in roster[g] if m["apps"]), key=lambda m: m["student"]["name"].lower())
         for m in applicants:
             s = m["student"]
             for a in m["apps"]:
+                if a["status"] != STATUS_APPROVED:
+                    continue
                 rows.append({
-                    "date": a["date"],
-                    "fin": s["fin"],
                     "name": s["name"],
                     "specialty": s["specialty"],
                     "course": s["course"],
@@ -1884,14 +1882,13 @@ def application_export_rows(roster):
                     "entry_score": a["entry_score"],
                     "exam_score": a["exam_score"],
                     "status": a["status"],
-                    "receipt": a["receipt"],
                     "kind": app_kind(a),
                 })
     return rows
 
 
 def excel_formulas(r, col):
-    """Nəticə və İmtahan qeydi düsturları (sətir r). Qaydalar evaluate_exam ilə eynidir."""
+    """Nəticə (cəm/hərf) və İmtahan qeydi düsturları. Qaydalar evaluate_exam ilə eynidir."""
     M = f"{col['entry_score']}{r}"   # giriş balı
     N = f"{col['exam_score']}{r}"    # imtahan balı və ya kod
     absent = f'ISNUMBER(SEARCH("{NOTE_ABSENT}",{N}))'
@@ -1905,7 +1902,7 @@ def excel_formulas(r, col):
     grade = (f'IF({total}>=91,"A",IF({total}>=81,"B",IF({total}>=71,"C",'
              f'IF({total}>=61,"D",IF({total}>=51,"E","F")))))')
     result = (f'=IF(AND({absent},{viol}),IF(ISNUMBER({M}),{M}&"/F","F"),'
-              f'IF(OR({flagged},{cut}),"F",IF({ok},{grade},"")))')
+              f'IF(OR({flagged},{cut}),"F",IF({ok},{total}&"/"&{grade},"")))')
     note = (f'=MID(IF({absent},"{NOTE_SEP}{NOTE_ABSENT}","")'
             f'&IF({viol},"{NOTE_SEP}{NOTE_VIOLATION}","")'
             f'&IF({cut},"{NOTE_SEP}{NOTE_CUT}","")'
@@ -1918,7 +1915,7 @@ def build_applications_xlsx(rows, password=None):
     from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.datavalidation import DataValidation
 
-    keys = list(db.APP_COLS.keys())
+    keys = list(EXCEL_KEYS)
     headers = [db.APP_COLS[k] for k in keys]
     col = {k: get_column_letter(i + 1) for i, k in enumerate(keys)}
 
@@ -1953,7 +1950,6 @@ def build_applications_xlsx(rows, password=None):
     for i in range(1, len(headers) + 1):
         ws.column_dimensions[get_column_letter(i)].width = 22
 
-    # Yoxlama: giriş balı rəqəm olmalıdır; imtahan balı rəqəm və ya kod olmalıdır
     ent, exm = col["entry_score"], col["exam_score"]
     dv_entry = DataValidation(type="decimal", operator="greaterThanOrEqual", formula1="0",
                               allow_blank=True, showErrorMessage=True,
@@ -2000,12 +1996,26 @@ def export_button(roster, tutor):
     season = season_label(tutor["season"])
     title = " ".join(p for p in [tutor["name"], "" if season == SEASON_NONE else season, "imtahanı"] if p)
     st.download_button(
-        f"⬇️ Müraciətləri Excel-ə yüklə ({len(rows)} sətir)",
+        f"⬇️ Müraciətləri Excel-ə yüklə ({len(rows)} təsdiqlənmiş sətir)",
         build_applications_xlsx(rows, password=_excel_password()),
         file_name=safe_filename(title) + ".xlsx",
         mime=XLSX_MIME,
         key="t_xlsx_export",
     )
+
+
+def apply_write_errors():
+    """Arxa planda yazma xətaları: ekranı əvvəlki dəyərlərə qaytarır və səbəbi göstərir."""
+    for row, (label, message) in db.pop_all_write_errors().items():
+        st.session_state[f"ver_{row}"] = st.session_state.get(f"ver_{row}", 0) + 1
+        st.error(f"Saxlanmadı: {label}. Səbəb: {message}. Ekran əvvəlki dəyərlərə qaytarıldı.")
+
+
+@st.fragment(run_every=2)
+def write_watch():
+    """Yalnız yazma xətası olanda səhifəni yeniləyir; əks halda heç nə dəyişmir."""
+    if db.has_write_errors():
+        st.rerun()
 
 
 def tutor_page(tutor_name):
@@ -2015,6 +2025,8 @@ def tutor_page(tutor_name):
         return
 
     tyutor_hero(tutor_name)
+    apply_write_errors()
+    write_watch()
 
     flash = st.session_state.pop("flash", None)
     if flash:
@@ -2060,6 +2072,10 @@ def tutor_page(tutor_name):
 
 def main():
     inject_theme()
+
+    if not sheets_ready():
+        st.error("Tətbiq köhnə sheets.py ilə işləyir. Yeni sheets.py faylını yükləyin və tətbiqi yenidən başladın.")
+        return
 
     if st.session_state.get("role") is None:
         login_page()
