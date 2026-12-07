@@ -1,4 +1,5 @@
 import base64
+import copy
 import hashlib
 import hmac
 import io
@@ -16,6 +17,15 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import sheets as db
+
+try:  # Elektron ərizə üçün. requirements.txt-də "python-docx" olmalıdır.
+    import docx
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+except ImportError:
+    docx = None
 
 try:  # Excel yükləmə üçün. requirements.txt-də "openpyxl" olmalıdır.
     import openpyxl
@@ -1109,11 +1119,14 @@ def student_page(fin):
     if flash:
         st.success(flash)
 
+    show_flash_doc()
+
     tab_new, tab_mine = st.tabs(["Yeni müraciət", "Müraciətlərim"])
     with tab_new:
         apply_form(student, tutor)
     with tab_mine:
         my_applications(fin)
+        student_documents(fin)
 
 
 # ---------- Müraciət formu (tələbə və tutor üçün ortaq) ----------
@@ -1290,6 +1303,25 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         for s in chosen
     ]
 
+    doc_bytes, doc_error = None, ""
+    try:
+        doc_bytes = build_application_docx(records)
+    except Exception as e:
+        doc_error = f"{type(e).__name__}: {str(e)[:300]}"
+    approved_records = [r for r in records if r["status"] == STATUS_APPROVED]
+    if approved_records:
+        if doc_bytes is None:
+            st.error(f"Elektron ərizə yaradılmadı, müraciət saxlanılmadı. Səbəb: {doc_error}")
+            return
+        try:
+            link = db.upload_application_doc(doc_bytes, application_file_name(records))
+        except Exception as e:
+            st.error("Elektron ərizə Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:")
+            st.code(f"{type(e).__name__}: {str(e)[:800]}")
+            return
+        for record in approved_records:
+            record["application_link"] = link
+
     try:
         db.create_applications(
             records,
@@ -1308,6 +1340,8 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
     else:
         msg = f"{len(chosen)} fən üzrə müraciətiniz qəbul edildi."
 
+    if not by_tutor and doc_bytes is not None:
+        st.session_state["flash_doc"] = {"name": application_file_name(records), "data": doc_bytes}
     st.session_state["flash"] = msg
     st.rerun()
 
@@ -1593,6 +1627,14 @@ def save_application(app):
     new_status = st.session_state.get(_wk("status", row), app["status"])
     if new_status not in allowed_statuses(app["status"]):
         errors.append("Bu statusa keçid mümkün deyil.")
+    if new_status == STATUS_APPROVED and app["status"] != STATUS_APPROVED and not errors and not notices:
+        try:
+            desired["application_link"] = ensure_application_link(app)
+        except Exception as e:
+            errors.append(
+                "Elektron ərizə Drive-a yüklənmədi, müraciət təsdiqlənmədi. "
+                f"Səbəb: {type(e).__name__}: {str(e)[:300]}"
+            )
     if notices:
         st.session_state["score_notice"] = " ".join(notices)
     if errors or notices:
@@ -1727,6 +1769,247 @@ def receipt_panel(link, key):
     )
 
 
+# ---------- Elektron ərizə (Word şablonu) ----------
+
+APPLICATION_ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII"}
+NO_ENTRY_TEXT = "Məlumat tapılmadı"
+APPLICATION_DATE = re.compile(r"\d{2}\.\d{2}\.\d{4}(?: \d{2}:\d{2}:\d{2})?")
+
+
+def application_file_name(rows):
+    first = rows[0]
+    stamp = str(first.get("date", "")).replace(":", "-")
+    return safe_filename(f"{first['name']} {first['fin']} ərizə {stamp}") + ".docx"
+
+
+def _course_label(value):
+    text = str(value or "").strip()
+    return APPLICATION_ROMAN.get(int(text), text) if text.isdigit() else text
+
+
+def _set_cell_text(cell, text):
+    paragraph = cell.paragraphs[0]
+    if paragraph.runs:
+        paragraph.runs[0].text = text
+        for run in paragraph.runs[1:]:
+            run.text = ""
+    else:
+        paragraph.add_run(text)
+
+
+def _replace_text(paragraph, pattern, replacement):
+    """Mətn bir neçə run-a bölünsə də (məsələn tarix) yalnız tapılan hissə əvəz olunur."""
+    full = "".join(run.text for run in paragraph.runs)
+    match = pattern.search(full)
+    if not match:
+        return
+    start, end = match.span()
+    pos, placed = 0, False
+    for run in paragraph.runs:
+        text = run.text
+        run_start, run_end = pos, pos + len(text)
+        pos = run_end
+        if run_end <= start or run_start >= end:
+            continue
+        tail = text[max(0, end - run_start):] if end < run_end else ""
+        if placed:
+            run.text = tail
+        else:
+            head = text[: max(0, start - run_start)]
+            run.text = head + replacement + tail
+            placed = True
+
+
+def build_application_docx(rows):
+    """Şablonu tələbənin məlumatları ilə doldurur. rows — eyni FİN və tarixə aid fənn sətirləri."""
+    if docx is None:
+        raise RuntimeError("python-docx quraşdırılmayıb")
+    active = [r for r in rows if r.get("status") != STATUS_CANCELLED] or list(rows)
+    head = active[0]
+    document = docx.Document(io.BytesIO(base64.b64decode(APPLICATION_TEMPLATE_B64)))
+
+    # Sarı ilə işarələnmiş yerlər sənəddəki sırayla: ixtisas, bölmə, kurs, qrup, ödəniş forması, ad soyad, FIN
+    slots = [run for p in document.paragraphs for run in p.runs if run.font.highlight_color is not None]
+    values = [
+        f"{head.get('specialty', '')} ixtisası",
+        head.get("division", ""),
+        _course_label(head.get("course")),
+        f"{head.get('group', '')}-ci qrup",
+        head.get("payment_form", ""),
+        head.get("name", ""),
+        f"Elektron imzalanıb, FIN kod: {head.get('fin', '')}",
+    ]
+    if len(slots) != len(values):
+        raise RuntimeError("Ərizə şablonu gözlənilən formada deyil")
+    for run, value in zip(slots, values):
+        run.text = value
+        run.font.highlight_color = None
+
+    for paragraph in document.paragraphs:
+        if paragraph.text.strip().startswith("Tarix:"):
+            _replace_text(paragraph, APPLICATION_DATE, head.get("date", ""))
+
+    table = document.tables[0]
+    subjects = [
+        (r.get("subject", ""), r.get("credits", ""), r.get("entry_score") or NO_ENTRY_TEXT)
+        for r in active
+    ]
+    while len(table.rows) - 1 < len(subjects):
+        table._tbl.append(copy.deepcopy(table.rows[-1]._tr))
+    while len(table.rows) - 1 > len(subjects):
+        table._tbl.remove(table.rows[-1]._tr)
+    for number, (subject, credits, entry) in enumerate(subjects, start=1):
+        cells = table.rows[number].cells
+        _set_cell_text(cells[0], str(number))
+        _set_cell_text(cells[1], subject)
+        _set_cell_text(cells[2], str(credits))
+        _set_cell_text(cells[3], str(entry))
+
+    out = io.BytesIO()
+    document.save(out)
+    return out.getvalue()
+
+
+def application_preview_html(data):
+    """Word faylını ekranda kağız kimi göstərmək üçün sadə HTML önizləməsi."""
+    document = docx.Document(io.BytesIO(data))
+    align_css = {
+        WD_ALIGN_PARAGRAPH.CENTER: "center",
+        WD_ALIGN_PARAGRAPH.RIGHT: "right",
+        WD_ALIGN_PARAGRAPH.JUSTIFY: "justify",
+    }
+    parts = []
+    for child in document.element.body.iterchildren():
+        if child.tag == qn("w:p"):
+            paragraph = Paragraph(child, document)
+            text = paragraph.text.rstrip()
+            if not text.strip():
+                parts.append('<div style="height:10px"></div>')
+                continue
+            align = align_css.get(paragraph.alignment, "left")
+            bold = all(run.bold for run in paragraph.runs if run.text.strip())
+            weight = "700" if bold else "400"
+            parts.append(
+                f'<p style="margin:0 0 6px;text-align:{align};font-weight:{weight};'
+                f'white-space:pre-wrap">{esc(text)}</p>'
+            )
+        elif child.tag == qn("w:tbl"):
+            table = Table(child, document)
+            rows_html = "".join(
+                "<tr>" + "".join(
+                    '<td style="border:1px solid #6b7280;padding:6px 8px;vertical-align:top">'
+                    f"{esc(cell.text.strip())}</td>"
+                    for cell in row.cells
+                ) + "</tr>"
+                for row in table.rows
+            )
+            parts.append(
+                '<table style="width:100%;border-collapse:collapse;margin:10px 0;font-size:14px">'
+                f"{rows_html}</table>"
+            )
+    return (
+        '<div style="background:#ffffff;color:#111827;padding:28px 32px;border:1px solid #e5e7eb;'
+        "border-radius:12px;font-family:Georgia,'Times New Roman',serif;font-size:15px;line-height:1.6\">"
+        + "".join(parts) + "</div>"
+    )
+
+
+def ensure_application_link(app):
+    """Eyni FİN və tarixli fənnlər bir ərizə sənədi olur. Artıq yüklənibsə həmin link istifadə olunur."""
+    batch = [
+        a for a in db.list_applications(fin=app["fin"])
+        if a["date"] == app["date"] and a["status"] != STATUS_CANCELLED
+    ]
+    if not any(a["row"] == app["row"] for a in batch):
+        batch.append(app)
+    existing = next((a["application_link"] for a in batch if a.get("application_link")), "")
+    if existing:
+        return existing
+    return db.upload_application_doc(build_application_docx(batch), application_file_name(batch))
+
+
+def _application_doc_body(link, key):
+    try:
+        data, _ = db.get_receipt(link)
+    except Exception:
+        st.error("Elektron ərizə açılmadı. Drive icazələrini yoxlayın.")
+        return
+    st.markdown(application_preview_html(data), unsafe_allow_html=True)
+    st.download_button(
+        "Ərizəni yüklə",
+        data,
+        file_name=f"elektron_ariza_{key}.docx",
+        mime=db.DOCX_MIME,
+        key=f"dl_doc_{key}",
+    )
+
+
+def _receipt_dialog_body(receipt, key):
+    receipt_panel(receipt, key=key)
+
+
+def _make_dialog(title, body):
+    try:
+        return st.dialog(title, width="large")(body)
+    except TypeError:  # bu Streamlit versiyasında "width" parametri yoxdur
+        return st.dialog(title)(body)
+
+
+application_doc_dialog = _make_dialog("📄 Elektron ərizə", _application_doc_body)
+receipt_dialog = _make_dialog("🧾 Ödəniş qəbzi", _receipt_dialog_body)
+
+
+def application_doc_button(items, key, label):
+    """Ərizə avtomatik göstərilmir: yalnız düymə basılanda pəncərədə açılır."""
+    link = next((a["application_link"] for a in items if a.get("application_link")), "")
+    if not link:
+        st.caption("Elektron ərizə müraciət təsdiqlənəndə yaradılır.")
+        return
+    if st.button(label, key=f"docbtn_{key}"):
+        application_doc_dialog(link, key)
+
+
+def show_flash_doc():
+    """Tələbə müraciət göndərəndən sonra doldurulmuş ərizəni dərhal göstərir."""
+    doc = st.session_state.get("flash_doc")
+    if not doc:
+        return
+    with st.expander("📄 Elektron ərizəniz", expanded=True):
+        st.markdown(application_preview_html(doc["data"]), unsafe_allow_html=True)
+        st.download_button(
+            "Ərizəni yüklə",
+            doc["data"],
+            file_name=doc["name"],
+            mime=db.DOCX_MIME,
+            key="dl_flash_doc",
+        )
+
+
+def student_documents(fin):
+    """Tələbə üçün qəbz və elektron ərizə: yalnız baxış, düymə ilə açılır."""
+    apps = [a for a in db.list_applications(fin=fin) if a["status"] != STATUS_CANCELLED]
+    if not apps:
+        return
+    st.markdown('<div class="section">Qəbzlər və elektron ərizələr</div>', unsafe_allow_html=True)
+    for n, items in enumerate(group_payments(apps), start=1):
+        receipt = next((a["receipt"] for a in items if a["receipt"]), "")
+        key = f"stu_{fin}_{min(a['row'] for a in items)}"
+        with st.container(border=True):
+            st.markdown(
+                payment_header_html(n, items, items[0]["date"] or "—", receipt),
+                unsafe_allow_html=True,
+            )
+            left, right = st.columns(2)
+            with left:
+                if receipt:
+                    if st.button("🧾 Qəbzə bax", key=f"rcpt_{key}"):
+                        receipt_dialog(receipt, key)
+                else:
+                    st.caption("Qəbz yüklənməyib.")
+            with right:
+                application_doc_button(items, key, label="📄 Elektron ərizəyə bax")
+
+
 def application_panels(student_fin, apps):
     """Müraciətlər ödənişlər üzrə qruplaşır. Eyni qəbzlə edilən fənlər bir kartda,
     qəbz isə bir dəfə göstərilir. Hər fənnin statusu ayrıca dəyişir."""
@@ -1763,6 +2046,7 @@ def application_panels(student_fin, apps):
                     receipt_panel(receipt, key=pay_key)
                 else:
                     st.warning("Tyutor tərəfindən qəbz yüklənmədi.")
+                application_doc_button(items, pay_key, label="📄 Ərizəyə bax")
 
 
 # ---------- Tyutor: tələbə paneli ----------
@@ -1958,7 +2242,8 @@ REQUIRED_SHEET_KEYS = ("kind", "exam_note", "result", "status", "entry_score", "
 def sheets_ready():
     """sheets.py köhnədirsə (yeni sütun və ya funksiya yoxdursa) tətbiq aydın xəbər verir."""
     return (all(k in db.APP_COLS for k in REQUIRED_SHEET_KEYS)
-            and hasattr(db, "queue_application_update"))
+            and hasattr(db, "queue_application_update")
+            and hasattr(db, "upload_application_doc"))
 
 
 def _xlsx_safe(value):
@@ -2180,6 +2465,227 @@ def tutor_page(tutor_name):
 
 
 # ---------- Əsas axın ----------
+
+# ---------- Ərizə şablonu ----------
+# 25_faiz_ərizə_forması.docx faylının base64 kodu. Şablon tətbiqin içində saxlanılır ki, ayrıca fayl yüklənməsin.
+APPLICATION_TEMPLATE_B64 = (
+    "UEsDBBQABgAIAAAAIQDfpNJsWgEAACAFAAATAAgCW0NvbnRlbnRfVHlwZXNdLnhtbCCiBAIooAACAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC0lMtuwjAQ"
+    "RfeV+g+Rt1Vi6KKqKgKLPpYtUukHGHsCVv2Sx7z+vhMCUVUBkQpsIiUz994zVsaD0dqabAkRtXcl6xc9loGTXmk3K9nX5C1/"
+    "ZBkm4ZQw3kHJNoBsNLy9GUw2ATAjtcOSzVMKT5yjnIMVWPgAjiqVj1Ykeo0zHoT8FjPg973eA5feJXApT7UHGw5eoBILk7LX"
+    "NX1uSCIYZNlz01hnlUyEYLQUiep86dSflHyXUJBy24NzHfCOGhg/mFBXjgfsdB90NFEryMYipndhqYuvfFRcebmwpCxO2xzg"
+    "9FWlJbT62i1ELwGRztyaoq1Yod2e/ygHpo0BvDxF49sdDymR4BoAO+dOhBVMP69G8cu8E6Si3ImYGrg8RmvdCZFoA6F59s/m"
+    "2NqciqTOcfQBaaPjP8ber2ytzmngADHp039dm0jWZ88H9W2gQB3I5tv7bfgDAAD//wMAUEsDBBQABgAIAAAAIQAekRq37wAA"
+    "AE4CAAALAAgCX3JlbHMvLnJlbHMgogQCKKAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAArJLBasMwDEDvg/2D0b1R2sEYo04vY9DbGNkHCFtJTBPb2GrX"
+    "/v082NgCXelhR8vS05PQenOcRnXglF3wGpZVDYq9Cdb5XsNb+7x4AJWFvKUxeNZw4gyb5vZm/cojSSnKg4tZFYrPGgaR+IiY"
+    "zcAT5SpE9uWnC2kiKc/UYySzo55xVdf3mH4zoJkx1dZqSFt7B6o9Rb6GHbrOGX4KZj+xlzMtkI/C3rJdxFTqk7gyjWop9Swa"
+    "bDAvJZyRYqwKGvC80ep6o7+nxYmFLAmhCYkv+3xmXBJa/ueK5hk/Nu8hWbRf4W8bnF1B8wEAAP//AwBQSwMEFAAGAAgAAAAh"
+    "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"
+    "Ahc9yKyZt4cNly0v56bf+VMWg1wTE8NNQvDUhrF9uBwvQ5gburUVVTfte+/oCwrI+tWZ3lvLzLhyPLd+F7N8+LU+juhDfvnX"
+    "EloUilxhFuGK92AXTXYsRzP1J7vM26UDAxa+3I68ueXmcgYSpHAPBlI7WtORrXufE349BhrEMOxkswOhcjYSDH0fNmqqsq4L"
+    "ez/ZaMZGz0nM5wVd5K8KIn5JC3y2c4RwqOum/hm+Kt051qyt6Bwdx5Tl+hMJL/iPskFUL+0ab9W9bliO7djtL6T7DWZSuX7v"
+    "0A/dzmQtxYA5+Jcapj24NpYy/q3a0IxaS261+JynoA3FUmTZrDkltaGpuqPzJcvH1MZofiEgk2IprJJNaoqwaVoxFPnZi2GA"
+    "mMRQdH3pB6vHRWtQumK365ptfMbndozSZV1zlI465zpPlM4O1QendLXVMXTF4lp+ovSK3rK1lvXFZnhbRulKvWZqSnuObDSl"
+    "1pQdXeA8UfpqSueXdMV2zs+apqM59UfYvMzkn9/tOiYBTqRXeCQd0QCFHGS677UkM9sBW5LD98Lmk+e4Tl2i4DRtuRcv9A+K"
+    "3K412xtsZWYL+6pR16ZnqO+6G1YzvvRu2O4YFvwf8a4vDZEvLvp8L1yqAWWOAy93XMWGvlizag8f5qDldP8AdfN28I0ZXiqi"
+    "CfdF6NQyrs9e3SUrrOYH1dEU23mMjfE/tJoVRddaijL3E5UtUfNah1B2UPlmq23qVvsRRgxPyl8kmI6ptFWTr2I8Kf+xlV/r"
+    "yLYOqppVvmwbtuw0+UxtO5S/HWcDP3NcdGvGkOs7ye0Dsfv6HOcHh/lGGQnO+W9nGjOjvNG6P/ra5SHt8sbmSWXPuW+VBkqf"
+    "h2/7eMBimrqBz3+v2JV6fPuUejM6Ws5YstVsKu02nyUWGKumtmRNU3kPviOMtdWdxROFLfkco5ic/bE4Szb3FXVflVVDUqyv"
+    "qOWzPTkO996+mWephiI3VOMPZW3xKUHBqgwj9ro+v1Ot1A1bt/l6zIYUXFDoEwU/UfDip4Rv6lrH7MCUZtY3ZdVRbH4suOib"
+    "sqNbHb7gsuCbxche3aylEiXYZa9nqGK2qjeQPz/kOHnDFc13kRSL/20uMBncG/V0u9GlHtScbd1EJz8ijs5oxF+vpYvv6bJ4"
+    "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"
+    "5lkINWcKwEddI8GYyqhN8tVI0MkbtSm9GglanaO27FuNBJfBUVvSVb4sbkoRlyMQ3JZmKsFHlvC2bF0Jh1XclqMrgbCG2zJz"
+    "JRBWcFs+rgQeezI5b0Yfd6yncXl/KUBok2MFYWJHaJMl5KpIx9AYXUmzI3Rlz47QlUY7AopPKwyeWDsUmmE7lBvV0GZYqt2N"
+    "akfAUg0RnKgGMO5UQyhnqiGUG9UwMWKphghYqt2Tsx3BiWoA4041hHKmGkK5UQ0vZViqIQKWaoiApbrnBdkK4041hHKmGkK5"
+    "UQ0bd1iqIQKWaoiApRoiOFENYNyphlDOVEMoN6pBLxlNNUTAUg0RsFRDBCeqAYw71RDKmWoI1Ua1GkWpUY1iuBKOa4RVAnEX"
+    "5EogLjlXAh16S5Vox95SBcGxtwS5KjjH9ZaqpNkRurJnR+hKox0BxacVBk+sHQrNsB3KjWpcb6mJanej2hGwVON6S1aqcb2l"
+    "VqpxvaVWqnG9JTvVuN5SE9W43lIT1e7J2Y7gRDWut9RKNa631Eo1rrdkpxrXW2qiGtdbaqIa11tqorrnBdkK4041rrfUSjWu"
+    "t2SnGtdbaqIa11tqohrXW2qiGtdbslKN6y21Uo3rLbVSjest2anG9ZaaqMb1lpqoxvWWmqjG9ZasVON6S61U43pLrVTjeksf"
+    "RUhI8Aqo2wVLc4/ufXHvWTbPWf+XE36OU54l0RceeLSneo06y4PH2vJXElutOyh+n4s6k29ArzyuFOg3wBpA9cMPQblMlQyW"
+    "JfHM6mFmsypwmol+tNl+ePh2cng+NOzbFvkaHNYW+VLqsS/yZVlW7WzvkkXhNK0tp1bbqJZRq23xs/VXVcLKummmzLV10woV"
+    "V9ZNY3/uX7M83j//r9rXvDRanMTcnEKxGJqq0S0clLVuJtGPQL2vV/1SBZsyQfcvUiaAlVi+MbJhu3RKsb04zOWcpXrv2sPF"
+    "b0yWMnPyDYSPzifDwWWN8AfOl5/E8dU2+UUIl2e6ekstTOXL1kQNDPWKb0YaJ12Wf3s8TfTbrq6/RGVBOkimWFKP/dGyEp/c"
+    "+c5sK1XUGLlejE9uvigX4/NldizLdTWajJWn1I9V5hRnovLmerO8mUcAXVxtyrKYpK/Kspy4B8v52RWZbVusz0WfA6s+jXFo"
+    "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"
+)
+
 
 def main():
     inject_theme()
