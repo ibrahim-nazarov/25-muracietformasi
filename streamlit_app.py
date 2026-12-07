@@ -7,6 +7,8 @@ import json
 import math
 import mimetypes
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import defaultdict
 from datetime import datetime
 from html import escape
@@ -17,15 +19,6 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import sheets as db
-
-try:  # Elektron ərizə üçün. requirements.txt-də "python-docx" olmalıdır.
-    import docx
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.oxml.ns import qn
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
-except ImportError:
-    docx = None
 
 try:  # Excel yükləmə üçün. requirements.txt-də "openpyxl" olmalıdır.
     import openpyxl
@@ -1794,49 +1787,136 @@ def _course_label(value):
     return APPLICATION_ROMAN.get(int(text), text) if text.isdigit() else text
 
 
-def _set_cell_text(cell, text):
-    paragraph = cell.paragraphs[0]
-    if paragraph.runs:
-        paragraph.runs[0].text = text
-        for run in paragraph.runs[1:]:
-            run.text = ""
-    else:
-        paragraph.add_run(text)
+WNS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+DOCX_DOCUMENT_PART = "word/document.xml"
+DOCX_ROOT_RE = re.compile(rb"<w:document\b[^>]*>")
 
 
-def _replace_text(paragraph, pattern, replacement):
-    """Mətn bir neçə run-a bölünsə də (məsələn tarix) yalnız tapılan hissə əvəz olunur."""
-    full = "".join(run.text for run in paragraph.runs)
+def _docx_part(data, name=DOCX_DOCUMENT_PART):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return archive.read(name)
+
+
+def _parse_docx_xml(xml_bytes):
+    """XML-i oxuyur. Ad fəzalarının prefiksləri (w, mc, w14 …) qorunur ki, Word faylı açsın."""
+    for _, (prefix, uri) in ET.iterparse(io.BytesIO(xml_bytes), events=("start-ns",)):
+        if prefix:
+            ET.register_namespace(prefix, uri)
+    return ET.fromstring(xml_bytes)
+
+
+def _serialize_docx_xml(root, original):
+    """Kök elementinin orijinal başlığını (bütün ad fəzası elanları, mc:Ignorable) saxlayır, gövdəni yenidən yazır."""
+    head = DOCX_ROOT_RE.search(original)
+    generated = ET.tostring(root, encoding="unicode")
+    body = generated[generated.index(">") + 1:]
+    return original[: head.start()] + head.group(0) + body.encode("utf-8")
+
+
+def _write_docx(template, document_xml):
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(template)) as source, \
+            zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            content = document_xml if item.filename == DOCX_DOCUMENT_PART else source.read(item.filename)
+            target.writestr(item.filename, content)
+    return out.getvalue()
+
+
+def _text_of(element):
+    """Elementdəki görünən mətn (tab daxil)."""
+    parts = []
+    for node in element.iter():
+        if node.tag == WNS + "t":
+            parts.append(node.text or "")
+        elif node.tag == WNS + "tab":
+            parts.append("\t")
+    return "".join(parts)
+
+
+def _cell_text(cell):
+    return "".join(_text_of(p) for p in cell.findall(WNS + "p")).strip()
+
+
+def _set_t(node, text):
+    node.text = text
+    node.set(XML_SPACE, "preserve")
+
+
+def _set_run_text(run, text):
+    texts = run.findall(WNS + "t")
+    if not texts:
+        texts = [ET.SubElement(run, WNS + "t")]
+    _set_t(texts[0], text)
+    for extra in texts[1:]:
+        _set_t(extra, "")
+
+
+def _is_highlighted(run):
+    props = run.find(WNS + "rPr")
+    return props is not None and props.find(WNS + "highlight") is not None
+
+
+def _remove_highlight(run):
+    props = run.find(WNS + "rPr")
+    highlight = props.find(WNS + "highlight") if props is not None else None
+    if highlight is not None:
+        props.remove(highlight)
+
+
+def _is_bold(run):
+    props = run.find(WNS + "rPr")
+    bold = props.find(WNS + "b") if props is not None else None
+    return bold is not None and bold.get(WNS + "val") not in ("0", "false")
+
+
+def _replace_in_texts(nodes, pattern, replacement):
+    """Mətn bir neçə w:t elementinə bölünsə də (məsələn tarix) yalnız tapılan hissə əvəz olunur."""
+    full = "".join(node.text or "" for node in nodes)
     match = pattern.search(full)
     if not match:
         return
     start, end = match.span()
     pos, placed = 0, False
-    for run in paragraph.runs:
-        text = run.text
-        run_start, run_end = pos, pos + len(text)
-        pos = run_end
-        if run_end <= start or run_start >= end:
+    for node in nodes:
+        text = node.text or ""
+        node_start, node_end = pos, pos + len(text)
+        pos = node_end
+        if node_end <= start or node_start >= end:
             continue
-        tail = text[max(0, end - run_start):] if end < run_end else ""
+        tail = text[max(0, end - node_start):] if end < node_end else ""
         if placed:
-            run.text = tail
+            _set_t(node, tail)
         else:
-            head = text[: max(0, start - run_start)]
-            run.text = head + replacement + tail
+            head = text[: max(0, start - node_start)]
+            _set_t(node, head + replacement + tail)
             placed = True
+
+
+def _set_cell_text(cell, text):
+    paragraph = cell.findall(WNS + "p")[0]
+    runs = paragraph.findall(WNS + "r")
+    if not runs:
+        runs = [ET.SubElement(paragraph, WNS + "r")]
+    for run in runs[1:]:
+        for t in run.findall(WNS + "t"):
+            _set_t(t, "")
+    _set_run_text(runs[0], text)
 
 
 def build_application_docx(rows):
     """Şablonu tələbənin məlumatları ilə doldurur. rows — eyni FİN və tarixə aid fənn sətirləri."""
-    if docx is None:
-        raise RuntimeError("python-docx quraşdırılmayıb")
     active = [r for r in rows if r.get("status") != STATUS_CANCELLED] or list(rows)
     head = active[0]
-    document = docx.Document(io.BytesIO(base64.b64decode(APPLICATION_TEMPLATE_B64)))
+    template = base64.b64decode(APPLICATION_TEMPLATE_B64)
+    original = _docx_part(template)
+    root = _parse_docx_xml(original)
+    body = root.find(WNS + "body")
+    paragraphs = body.findall(WNS + "p")
 
     # Sarı ilə işarələnmiş yerlər sənəddəki sırayla: ixtisas, bölmə, kurs, qrup, ödəniş forması, ad soyad, FIN
-    slots = [run for p in document.paragraphs for run in p.runs if run.font.highlight_color is not None]
+    slots = [run for p in paragraphs for run in p.findall(WNS + "r") if _is_highlighted(run)]
     values = [
         f"{head.get('specialty', '')} ixtisası",
         head.get("division", ""),
@@ -1849,66 +1929,61 @@ def build_application_docx(rows):
     if len(slots) != len(values):
         raise RuntimeError("Ərizə şablonu gözlənilən formada deyil")
     for run, value in zip(slots, values):
-        run.text = value
-        run.font.highlight_color = None
+        _set_run_text(run, value)
+        _remove_highlight(run)
 
-    for paragraph in document.paragraphs:
-        if paragraph.text.strip().startswith("Tarix:"):
-            _replace_text(paragraph, APPLICATION_DATE, head.get("date", ""))
+    for paragraph in paragraphs:
+        if _text_of(paragraph).strip().startswith("Tarix:"):
+            _replace_in_texts(list(paragraph.iter(WNS + "t")), APPLICATION_DATE, head.get("date", ""))
 
-    table = document.tables[0]
+    table = body.find(WNS + "tbl")
     subjects = [
         (r.get("subject", ""), r.get("credits", ""), r.get("entry_score") or NO_ENTRY_TEXT)
         for r in active
     ]
-    while len(table.rows) - 1 < len(subjects):
-        table._tbl.append(copy.deepcopy(table.rows[-1]._tr))
-    while len(table.rows) - 1 > len(subjects):
-        table._tbl.remove(table.rows[-1]._tr)
+    while len(table.findall(WNS + "tr")) - 1 < len(subjects):
+        table.append(copy.deepcopy(table.findall(WNS + "tr")[-1]))
+    while len(table.findall(WNS + "tr")) - 1 > len(subjects):
+        table.remove(table.findall(WNS + "tr")[-1])
     for number, (subject, credits, entry) in enumerate(subjects, start=1):
-        cells = table.rows[number].cells
+        cells = table.findall(WNS + "tr")[number].findall(WNS + "tc")
         _set_cell_text(cells[0], str(number))
         _set_cell_text(cells[1], subject)
         _set_cell_text(cells[2], str(credits))
         _set_cell_text(cells[3], str(entry))
 
-    out = io.BytesIO()
-    document.save(out)
-    return out.getvalue()
+    return _write_docx(template, _serialize_docx_xml(root, original))
 
 
 def application_preview_html(data):
     """Word faylını ekranda kağız kimi göstərmək üçün sadə HTML önizləməsi."""
-    document = docx.Document(io.BytesIO(data))
-    align_css = {
-        WD_ALIGN_PARAGRAPH.CENTER: "center",
-        WD_ALIGN_PARAGRAPH.RIGHT: "right",
-        WD_ALIGN_PARAGRAPH.JUSTIFY: "justify",
-    }
+    root = _parse_docx_xml(_docx_part(data))
+    body = root.find(WNS + "body")
+    align_css = {"center": "center", "right": "right", "end": "right",
+                 "both": "justify", "left": "left", "start": "left"}
     parts = []
-    for child in document.element.body.iterchildren():
-        if child.tag == qn("w:p"):
-            paragraph = Paragraph(child, document)
-            text = paragraph.text.rstrip()
+    for child in list(body):
+        if child.tag == WNS + "p":
+            text = _text_of(child).rstrip()
             if not text.strip():
                 parts.append('<div style="height:10px"></div>')
                 continue
-            align = align_css.get(paragraph.alignment, "left")
-            bold = all(run.bold for run in paragraph.runs if run.text.strip())
-            weight = "700" if bold else "400"
+            jc = child.find(WNS + "pPr/" + WNS + "jc")
+            align = align_css.get(jc.get(WNS + "val") if jc is not None else "", "left")
+            runs = [r for r in child.findall(WNS + "r") if _text_of(r).strip()]
+            weight = "700" if all(_is_bold(r) for r in runs) else "400"
             parts.append(
                 f'<p style="margin:0 0 6px;text-align:{align};font-weight:{weight};'
                 f'white-space:pre-wrap">{esc(text)}</p>'
             )
-        elif child.tag == qn("w:tbl"):
-            table = Table(child, document)
+        elif child.tag == WNS + "tbl":
             rows_html = "".join(
                 "<tr>" + "".join(
                     '<td style="border:1px solid #6b7280;padding:6px 8px;vertical-align:top">'
-                    f"{esc(cell.text.strip())}</td>"
-                    for cell in row.cells
+                    + esc(_cell_text(cell)) + "</td>"
+                    for cell in row.findall(WNS + "tc")
                 ) + "</tr>"
-                for row in table.rows
+                for row in child.findall(WNS + "tr")
             )
             parts.append(
                 '<table style="width:100%;border-collapse:collapse;margin:10px 0;font-size:14px">'
@@ -2736,9 +2811,6 @@ def main():
         st.error("Tətbiq köhnə sheets.py ilə işləyir. Yeni sheets.py faylını yükləyin və tətbiqi yenidən başladın.")
         return
 
-    if docx is None:
-        st.warning("Elektron ərizə üçün `python-docx` paketi tapılmadı. "
-                   "requirements.txt-ə `python-docx` əlavə edin və tətbiqi yenidən başladın.")
     show_score_notice()
     if st.session_state.get("role") is None:
         login_page()
