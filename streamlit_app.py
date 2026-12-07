@@ -1342,6 +1342,8 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
 
     if not by_tutor and doc_bytes is not None:
         st.session_state["flash_doc"] = {"name": application_file_name(records), "data": doc_bytes}
+    if doc_bytes is None and doc_error:
+        msg += f" Elektron ərizə göstərilə bilmədi: {doc_error}"
     st.session_state["flash"] = msg
     st.rerun()
 
@@ -1757,7 +1759,12 @@ def receipt_panel(link, key):
             height=620,
         )
     elif mime.startswith("image/"):
-        st.image(data, width=int(480 * zoom / 100))
+        try:
+            st.image(data, width=int(480 * zoom / 100))
+        except Exception:  # məsələn HEIC kimi brauzerin oxumadığı format
+            st.info("Bu şəkil brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.")
+    else:
+        st.info("Bu fayl brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.")
 
     ext = mimetypes.guess_extension(mime) or ""
     st.download_button(
@@ -1928,19 +1935,22 @@ def ensure_application_link(app):
     return db.upload_application_doc(build_application_docx(batch), application_file_name(batch))
 
 
-def _application_doc_body(link, key):
-    try:
-        data, _ = db.get_receipt(link)
-    except Exception:
-        st.error("Elektron ərizə açılmadı. Drive icazələrini yoxlayın.")
-        return
+DOC_PREVIEW_NOTE = (
+    "Ərizə hələ təsdiqlənməyib. Aşağıdakı önizləmə cari məlumatlardan hazırlanıb; "
+    "tyutor təsdiqləyəndə Drive-a yüklənəcək."
+)
+
+
+def _application_doc_body(data, note, file_name):
+    if note:
+        st.info(note)
     st.markdown(application_preview_html(data), unsafe_allow_html=True)
     st.download_button(
         "Ərizəni yüklə",
         data,
-        file_name=f"elektron_ariza_{key}.docx",
+        file_name=file_name,
         mime=db.DOCX_MIME,
-        key=f"dl_doc_{key}",
+        key=f"dl_{file_name}",
     )
 
 
@@ -1960,13 +1970,21 @@ receipt_dialog = _make_dialog("🧾 Ödəniş qəbzi", _receipt_dialog_body)
 
 
 def application_doc_button(items, key, label):
-    """Ərizə avtomatik göstərilmir: yalnız düymə basılanda pəncərədə açılır."""
-    link = next((a["application_link"] for a in items if a.get("application_link")), "")
-    if not link:
-        st.caption("Elektron ərizə müraciət təsdiqlənəndə yaradılır.")
+    """Ərizə həmişə açılır: təsdiqlənibsə Drive-dakı sənəd, təsdiqlənməyibsə cari məlumatlardan önizləmə.
+    Sənəd yalnız düymə basılanda hazırlanır və pəncərədə açılır."""
+    link = next((x["application_link"] for x in items if x.get("application_link")), "")
+    if not st.button(label, key=f"docbtn_{key}"):
         return
-    if st.button(label, key=f"docbtn_{key}"):
-        application_doc_dialog(link, key)
+    try:
+        if link:
+            data, _ = db.get_receipt(link)
+            note = ""
+        else:
+            data, note = build_application_docx(items), DOC_PREVIEW_NOTE
+    except Exception as e:
+        st.error(f"Elektron ərizə açılmadı. Səbəb: {type(e).__name__}: {str(e)[:300]}")
+        return
+    application_doc_dialog(data, note, application_file_name(items))
 
 
 def show_flash_doc():
@@ -1985,8 +2003,35 @@ def show_flash_doc():
         )
 
 
+def application_doc_preview(items, key):
+    """Tələbə üçün ərizə düymə basmadan avtomatik göstərilir: təsdiqlənibsə Drive-dakı sənəd,
+    təsdiqlənməyibsə cari məlumatlardan önizləmə. Xəta olsa səhifə çökmür, xəbərdarlıq göstərilir."""
+    link = next((x["application_link"] for x in items if x.get("application_link")), "")
+    try:
+        if link:
+            data, _ = db.get_receipt(link)
+            note = ""
+        else:
+            data, note = build_application_docx(items), DOC_PREVIEW_NOTE
+        html = application_preview_html(data)
+    except Exception as e:
+        st.warning(f"Elektron ərizə göstərilə bilmədi. Səbəb: {type(e).__name__}: {str(e)[:200]}")
+        return
+    with st.expander("📄 Elektron ərizə", expanded=True):
+        if note:
+            st.info(note)
+        st.markdown(html, unsafe_allow_html=True)
+        st.download_button(
+            "Ərizəni yüklə",
+            data,
+            file_name=application_file_name(items),
+            mime=db.DOCX_MIME,
+            key=f"dl_inline_{key}",
+        )
+
+
 def student_documents(fin):
-    """Tələbə üçün qəbz və elektron ərizə: yalnız baxış, düymə ilə açılır."""
+    """Tələbə üçün qəbz və elektron ərizə. Ərizə avtomatik göstərilir; qəbz düymə ilə açılır."""
     apps = [a for a in db.list_applications(fin=fin) if a["status"] != STATUS_CANCELLED]
     if not apps:
         return
@@ -1999,15 +2044,12 @@ def student_documents(fin):
                 payment_header_html(n, items, items[0]["date"] or "—", receipt),
                 unsafe_allow_html=True,
             )
-            left, right = st.columns(2)
-            with left:
-                if receipt:
-                    if st.button("🧾 Qəbzə bax", key=f"rcpt_{key}"):
-                        receipt_dialog(receipt, key)
-                else:
-                    st.caption("Qəbz yüklənməyib.")
-            with right:
-                application_doc_button(items, key, label="📄 Elektron ərizəyə bax")
+            if receipt:
+                if st.button("🧾 Qəbzə bax", key=f"rcpt_{key}"):
+                    receipt_dialog(receipt, key)
+            else:
+                st.caption("Qəbz yüklənməyib.")
+            application_doc_preview(items, key)
 
 
 def application_panels(student_fin, apps):
@@ -2694,6 +2736,9 @@ def main():
         st.error("Tətbiq köhnə sheets.py ilə işləyir. Yeni sheets.py faylını yükləyin və tətbiqi yenidən başladın.")
         return
 
+    if docx is None:
+        st.warning("Elektron ərizə üçün `python-docx` paketi tapılmadı. "
+                   "requirements.txt-ə `python-docx` əlavə edin və tətbiqi yenidən başladın.")
     show_score_notice()
     if st.session_state.get("role") is None:
         login_page()
