@@ -76,6 +76,7 @@ APP_COLS = {
     "result": "Nəticə",
     "status": "Müraciətin statusu",
     "receipt": "Ödənişin qəbzi",
+    "application_link": "Ərizə",
     "kind": "25% or Gəlmədi",
     "exam_note": "İmtahan qeydi",
 }
@@ -342,27 +343,45 @@ def pop_all_write_errors():
     return errors
 
 
-def _upload_receipt(data, name):
-    """Qəbzi Apps Script vasitəsilə sizin Drive qovluğunuza yükləyir."""
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _upload_receipt(data, name, mime=None):
+    """Faylı (qəbz və ya ərizə) Apps Script vasitəsilə sizin Drive qovluğunuza yükləyir."""
     payload = {
         "secret": st.secrets["apps_script_secret"],
         "file_name": name,
-        "mime_type": mimetypes.guess_type(name)[0] or "application/octet-stream",
+        "mime_type": mime or mimetypes.guess_type(name)[0] or "application/octet-stream",
         "data": base64.b64encode(data).decode(),
     }
     resp = requests.post(st.secrets["apps_script_url"], json=payload, timeout=120)
     resp.raise_for_status()
     result = resp.json()
     if not result.get("ok"):
-        raise RuntimeError(f"Qəbz yüklənmədi: {result.get('error')}")
+        raise RuntimeError(f"Fayl yüklənmədi: {result.get('error')}")
     return result["link"]
+
+
+def _ensure_app_headers(ws, headers):
+    """'Ərizə' sütunu köhnə Sheet-də yoxdursa, cədvəlin sonuna bir dəfəlik əlavə edir."""
+    header = APP_COLS["application_link"]
+    if header not in headers:
+        ws.update_cell(1, len(headers) + 1, header)
+        headers = headers + [header]
+        _applications_rows.clear()
+    return headers
+
+
+def upload_application_doc(data, name):
+    """Doldurulmuş elektron ərizəni (.docx) Drive-a yükləyir və linkini qaytarır."""
+    return _upload_receipt(data, name, mime=DOCX_MIME)
 
 
 def create_applications(records, receipt_bytes=None, receipt_name=None):
     """Qəbz varsa bir dəfə yükləyir, hər fənn üçün Sheet-də ayrı sətir yazır.
     Qəbz verilməyibsə (tutor boş buraxıbsa) qəbz xanası boş qalır."""
     ws = _spreadsheet().worksheet(APPLICATIONS_TAB)
-    headers = [h.strip() for h in ws.row_values(1)]
+    headers = _ensure_app_headers(ws, [h.strip() for h in ws.row_values(1)])
 
     for header in APP_COLS.values():
         _col_index(headers, header)
@@ -383,7 +402,7 @@ def create_applications(records, receipt_bytes=None, receipt_name=None):
 def update_application(row, updates):
     """Bütün dəyişən xanaları bir sorğuda yazır (sürətli)."""
     ws = _spreadsheet().worksheet(APPLICATIONS_TAB)
-    headers = [h.strip() for h in ws.row_values(1)]
+    headers = _ensure_app_headers(ws, [h.strip() for h in ws.row_values(1)])
     data = [
         {
             "range": rowcol_to_a1(row, _col_index(headers, APP_COLS[key])),
