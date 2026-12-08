@@ -1292,6 +1292,7 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
             "exam_score": "",
             "result": "",
             "status": STATUS_APPROVED if kind == KIND_ABSENT else STATUS_RECEIVED,
+            "added_by": ADDED_BY_TUTOR if by_tutor else "",
         }
         for s in chosen
     ]
@@ -1787,10 +1788,20 @@ def _course_label(value):
     return APPLICATION_ROMAN.get(int(text), text) if text.isdigit() else text
 
 
+ADDED_BY_TUTOR = "Tyutor"
+TUTOR_ADDED_NOTE = "Tyutor tərəfindən manual olaraq əlavə edilib."
 WNS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+RNS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 DOCX_DOCUMENT_PART = "word/document.xml"
-DOCX_ROOT_RE = re.compile(rb"<w:document\b[^>]*>")
+DOCX_STYLES_PART = "word/styles.xml"
+DOCX_RELS_PART = "word/_rels/document.xml.rels"
+DOCX_TYPES_PART = "[Content_Types].xml"
+DOCX_FOOTER_PART = "word/footer1.xml"
+DOCX_FOOTER_RID = "rIdArizeFooter"
+APPLICATION_FONT = "Arial"
+FONT_ATTRS = ("ascii", "hAnsi", "cs", "eastAsia")
+THEME_FONT_ATTRS = ("asciiTheme", "hAnsiTheme", "cstheme", "eastAsiaTheme")
 
 
 def _docx_part(data, name=DOCX_DOCUMENT_PART):
@@ -1806,21 +1817,24 @@ def _parse_docx_xml(xml_bytes):
     return ET.fromstring(xml_bytes)
 
 
-def _serialize_docx_xml(root, original):
-    """Kök elementinin orijinal başlığını (bütün ad fəzası elanları, mc:Ignorable) saxlayır, gövdəni yenidən yazır."""
-    head = DOCX_ROOT_RE.search(original)
+def _serialize_docx_xml(root, original, tag):
+    """Kök elementinin orijinal başlığını (ad fəzası elanları, mc:Ignorable) saxlayır, məzmunu yenidən yazır."""
+    head = re.search(rb"<w:" + tag.encode() + rb"\b[^>]*>", original)
     generated = ET.tostring(root, encoding="unicode")
     body = generated[generated.index(">") + 1:]
     return original[: head.start()] + head.group(0) + body.encode("utf-8")
 
 
-def _write_docx(template, document_xml):
+def _write_docx(template, replacements, additions):
+    """Şablonun hissələri olduğu kimi qalır; dəyişənlər yenilənir, lazım olanda yeni hissə əlavə olunur."""
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(template)) as source, \
             zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
         for item in source.infolist():
-            content = document_xml if item.filename == DOCX_DOCUMENT_PART else source.read(item.filename)
-            target.writestr(item.filename, content)
+            content = replacements.get(item.filename)
+            target.writestr(item.filename, content if content is not None else source.read(item.filename))
+        for name, content in additions.items():
+            target.writestr(name, content)
     return out.getvalue()
 
 
@@ -1905,8 +1919,74 @@ def _set_cell_text(cell, text):
     _set_run_text(runs[0], text)
 
 
+def _set_fonts(fonts):
+    for attr in FONT_ATTRS:
+        fonts.set(WNS + attr, APPLICATION_FONT)
+    for attr in THEME_FONT_ATTRS:
+        if WNS + attr in fonts.attrib:
+            del fonts.attrib[WNS + attr]
+
+
+def _force_arial(root):
+    """Bütün mətn Arial olur: hər run-da və stillərdə şrift açıq yazılır, tema şriftləri silinir."""
+    for run in list(root.iter(WNS + "r")):
+        if run.find(WNS + "rPr") is None:
+            run.insert(0, ET.Element(WNS + "rPr"))
+    for rpr in list(root.iter(WNS + "rPr")):
+        fonts = rpr.find(WNS + "rFonts")
+        if fonts is None:
+            fonts = ET.Element(WNS + "rFonts")
+            style = rpr.find(WNS + "rStyle")
+            rpr.insert(1 if style is not None else 0, fonts)
+        _set_fonts(fonts)
+    for fonts in list(root.iter(WNS + "rFonts")):
+        _set_fonts(fonts)
+
+
+def _footer_xml(text):
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+        '<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/>'
+        '<w:i/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>'
+        f'<w:t xml:space="preserve">{esc(text)}</w:t></w:r></w:p></w:ftr>'
+    ).encode("utf-8")
+
+
+def _with_footer_rel(rels_bytes):
+    rel = (f'<Relationship Id="{DOCX_FOOTER_RID}" '
+           'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" '
+           'Target="footer1.xml"/>')
+    return rels_bytes.decode("utf-8").replace("</Relationships>", rel + "</Relationships>").encode("utf-8")
+
+
+def _with_footer_type(types_bytes):
+    override = ('<Override PartName="/word/footer1.xml" '
+                'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>')
+    return types_bytes.decode("utf-8").replace("</Types>", override + "</Types>").encode("utf-8")
+
+
+def _add_footer_reference(root):
+    sect = root.find(WNS + "body").find(WNS + "sectPr")
+    sect.insert(0, ET.Element(WNS + "footerReference",
+                              {WNS + "type": "default", RNS + "id": DOCX_FOOTER_RID}))
+
+
+def _footer_texts(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = [n for n in archive.namelist() if n.startswith("word/footer") and n.endswith(".xml")]
+        texts = []
+        for name in names:
+            root = _parse_docx_xml(archive.read(name))
+            texts += [_text_of(p).strip() for p in root.iter(WNS + "p") if _text_of(p).strip()]
+    return texts
+
+
 def build_application_docx(rows):
-    """Şablonu tələbənin məlumatları ilə doldurur. rows — eyni FİN və tarixə aid fənn sətirləri."""
+    """Şablonu tələbənin məlumatları ilə doldurur (python-docx tələb olunmur).
+    rows — eyni FİN və tarixə aid fənn sətirləri."""
     active = [r for r in rows if r.get("status") != STATUS_CANCELLED] or list(rows)
     head = active[0]
     template = base64.b64decode(APPLICATION_TEMPLATE_B64)
@@ -1952,11 +2032,25 @@ def build_application_docx(rows):
         _set_cell_text(cells[2], str(credits))
         _set_cell_text(cells[3], str(entry))
 
-    return _write_docx(template, _serialize_docx_xml(root, original))
+    _force_arial(root)
+    replacements, additions = {}, {}
+    if any(r.get("added_by") for r in active):
+        # Tyutor əlavə edibsə, qeyd A4-ün aşağısında (footer) yazılır
+        _add_footer_reference(root)
+        replacements[DOCX_RELS_PART] = _with_footer_rel(_docx_part(template, DOCX_RELS_PART))
+        replacements[DOCX_TYPES_PART] = _with_footer_type(_docx_part(template, DOCX_TYPES_PART))
+        additions[DOCX_FOOTER_PART] = _footer_xml(TUTOR_ADDED_NOTE)
+    replacements[DOCX_DOCUMENT_PART] = _serialize_docx_xml(root, original, "document")
+
+    styles_original = _docx_part(template, DOCX_STYLES_PART)
+    styles_root = _parse_docx_xml(styles_original)
+    _force_arial(styles_root)
+    replacements[DOCX_STYLES_PART] = _serialize_docx_xml(styles_root, styles_original, "styles")
+    return _write_docx(template, replacements, additions)
 
 
 def application_preview_html(data):
-    """Word faylını ekranda kağız kimi göstərmək üçün sadə HTML önizləməsi."""
+    """Word faylını ekranda kağız kimi göstərmək üçün sadə HTML önizləməsi (Arial)."""
     root = _parse_docx_xml(_docx_part(data))
     body = root.find(WNS + "body")
     align_css = {"center": "center", "right": "right", "end": "right",
@@ -1989,9 +2083,13 @@ def application_preview_html(data):
                 '<table style="width:100%;border-collapse:collapse;margin:10px 0;font-size:14px">'
                 f"{rows_html}</table>"
             )
+    for footer in _footer_texts(data):
+        parts.append(
+            f'<p style="margin:18px 0 0;text-align:center;font-style:italic;font-size:13px">{esc(footer)}</p>'
+        )
     return (
         '<div style="background:#ffffff;color:#111827;padding:28px 32px;border:1px solid #e5e7eb;'
-        "border-radius:12px;font-family:Georgia,'Times New Roman',serif;font-size:15px;line-height:1.6\">"
+        "border-radius:12px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6\">"
         + "".join(parts) + "</div>"
     )
 
@@ -2468,15 +2566,27 @@ def build_applications_xlsx(rows, password=None):
                               allow_blank=True, showErrorMessage=True,
                               errorTitle="Yanlış dəyər",
                               error=f"Giriş balı 0-dan {MAX_SCORE}-yə qədər rəqəm olmalıdır.")
-    dv_exam = DataValidation(
-        type="custom",
-        formula1=(f'OR(AND(ISNUMBER({exm}2),{exm}2>=0,{exm}2<={MAX_SCORE}),{exm}2="",'
-                  f'ISNUMBER(SEARCH("{NOTE_ABSENT}",{exm}2)),ISNUMBER(SEARCH("{NOTE_VIOLATION}",{exm}2)))'),
-        allow_blank=True, showErrorMessage=True, errorTitle="Yanlış dəyər",
-        error=f"İmtahan balı 0-dan {MAX_SCORE}-yə qədər rəqəm olmalıdır, ya da '{NOTE_ABSENT}' və ya '{NOTE_VIOLATION}' yazın.",
-    )
     ws.add_data_validation(dv_entry)
     dv_entry.add(f"{ent}2:{ent}{last}")
+
+    # İmtahan balı: siyahıdan 0–50 və ya 'Gəlmədi' / 'i/q pozub' seçmək olar; rəqəm də yazmaq olar
+    choices = wb.create_sheet("Siyahi")
+    exam_items = list(range(0, MAX_SCORE + 1)) + [NOTE_ABSENT, NOTE_VIOLATION]
+    for i, item in enumerate(exam_items, start=1):
+        choices.cell(row=i, column=1, value=item)
+    choices.sheet_state = "hidden"
+    dv_exam = DataValidation(
+        type="list",
+        formula1=f"Siyahi!$A$1:$A${len(exam_items)}",
+        allow_blank=True,
+        showErrorMessage=True,
+        errorTitle="Yanlış dəyər",
+        error=(f"İmtahan balı 0-dan {MAX_SCORE}-yə qədər tam rəqəm olmalıdır, "
+               f"ya da '{NOTE_ABSENT}' və ya '{NOTE_VIOLATION}' seçin."),
+        showInputMessage=True,
+        promptTitle="İmtahan balı",
+        prompt=f"0-dan {MAX_SCORE}-yə qədər bal yazın və ya siyahıdan '{NOTE_ABSENT}' / '{NOTE_VIOLATION}' seçin.",
+    )
     ws.add_data_validation(dv_exam)
     dv_exam.add(f"{exm}2:{exm}{last}")
 
