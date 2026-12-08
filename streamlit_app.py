@@ -1221,16 +1221,16 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
 
     if by_tutor:
         tail = '<span class="pill pill-neutral">Tyutor tərəfindən · tarix məhdudiyyəti yoxdur</span>'
-        upload_label = "Ödənişin qəbzi (istəyə bağlı)"
-        upload_help = "Boş buraxsanız, müraciət 'Tyutor tərəfindən qəbz yüklənmədi' kimi qeyd olunacaq."
+        upload_label = "Ödənişin qəbzi (mütləq)"
+        upload_help = "Tyutor 25% müraciətinə ödənişin qəbzini mütləq əlavə edir."
     else:
         tail = '<span class="pill pill-ok">Müraciət açıqdır</span>'   # tələbəyə vaxt göstərilmir
         upload_label = "Ödənişin qəbzi (PDF, JPG və ya PNG)"
         upload_help = "Seçdiyiniz bütün fənnlər üçün bir qəbz yükləyin."
 
     if by_tutor and kind == KIND_ABSENT:
-        upload_label = "Müvafiq ərizə və ya sənədi yükləyin"
-        upload_help = "Gəlmədi növündə ərizə və ya sənəd əlavə edin. Yüklənmədikdə müraciət sənədsiz qeyd olunacaq."
+        upload_label = "Müvafiq sənəd (mütləq)"
+        upload_help = "Gəlmədi müraciətinə müvafiq sənədi (ərizə, arayış və s.) mütləq əlavə edin."
 
     quota = (f'<span class="pill pill-received">Qalan hüquq: {remaining_25} fən</span>' if limited
              else '<span class="pill pill-kindabs">Limit yoxdur</span>')
@@ -1317,8 +1317,12 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         problems.append("Aktiv 25% müraciətlərinin limiti dolub. Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir.")
     elif limited and len(chosen_keys) > fresh_remaining_25:
         problems.append(f"25% müraciətində ən çox {fresh_remaining_25} fənn seçə bilərsiniz (kreditin cəmindən asılı deyil).")
-    if receipt is None and not by_tutor:
-        problems.append("Qəbzi yükləyin.")
+    if receipt is None:
+        # Tyutor əlavə edəndə fayl mütləqdir: Gəlmədi üçün müvafiq sənəd, 25% üçün ödənişin qəbzi
+        if by_tutor:
+            problems.append("Müvafiq sənədi yükləyin." if kind == KIND_ABSENT else "Ödənişin qəbzini yükləyin.")
+        else:
+            problems.append("Qəbzi yükləyin.")
     if receipt is not None and receipt.size > MAX_RECEIPT_MB * 1024 * 1024:
         problems.append(f"Fayl {MAX_RECEIPT_MB} MB-dan böyük ola bilməz.")
 
@@ -1505,7 +1509,7 @@ def tutor_info_cards(tutor):
 # ---------- Tyutor: müraciət yaratma və parol ----------
 
 def tutor_apply_form(student, tutor):
-    """Tyutor tələbə adından müraciət yaradır. Tarix məhdudiyyəti yoxdur, qəbz istəyə bağlıdır."""
+    """Tyutor tələbə adından müraciət yaradır. Tarix məhdudiyyəti yoxdur, fayl (25% üçün qəbz, Gəlmədi üçün müvafiq sənəd) mütləqdir."""
     season = tutor["season"]
     if season_key(season) == "":
         st.info("Açıq semestr təyin edilməyib. Tutorlar cədvəlində 'Semestr' xanasını doldurun.")
@@ -1564,12 +1568,26 @@ def password_block(student):
 
 # ---------- Tyutor: ödəniş kartları və müraciət pəncərələri ----------
 
-def payment_header_html(n, items, date_text, receipt):
-    tag = (
-        f'<span class="pill pill-receipt">🧾 Qəbz {n}</span>'
-        if receipt
-        else '<span class="pill pill-neutral">Qəbz yoxdur</span>'
+def is_relevant_docs(items):
+    """Tyutorun əlavə etdiyi Gəlmədi müraciətlərində yüklənən fayl ödəniş qəbzi deyil, müvafiq sənəddir."""
+    return bool(items) and all(
+        app_kind(x) == KIND_ABSENT and x.get("added_by") == ADDED_BY_TUTOR for x in items
     )
+
+
+def payment_header_html(n, items, date_text, receipt, docs=False):
+    if docs:
+        tag = (
+            f'<span class="pill pill-receipt">📎 Sənəd {n}</span>'
+            if receipt
+            else '<span class="pill pill-neutral">Sənəd yoxdur</span>'
+        )
+    else:
+        tag = (
+            f'<span class="pill pill-receipt">🧾 Qəbz {n}</span>'
+            if receipt
+            else '<span class="pill pill-neutral">Qəbz yoxdur</span>'
+        )
     return (
         '<div class="head"><div>'
         f'<div class="card-title">Ödəniş {n} · {len(items)} fən</div>'
@@ -1960,17 +1978,18 @@ def receipt_viewer_html(data, mime):
     return RECEIPT_VIEWER_HTML.replace("__SRC__", src).replace("__HEIGHT__", "520")
 
 
-def receipt_panel(link, key):
-    """Ödəniş qəbzi: önizləmə, yaxınlıq və yükləmə. Bir ödənişə aid qəbz yalnız bir dəfə göstərilir."""
+def receipt_panel(link, key, docs=False):
+    """Ödəniş qəbzi (və ya tyutorun Gəlmədi üçün yüklədiyi müvafiq sənəd): önizləmə, yaxınlıq və yükləmə."""
+    title = "Müvafiq sənəd" if docs else "Ödəniş qəbzi"
     st.markdown(
-        '<div class="lbl" style="margin-bottom:8px">Ödəniş qəbzi</div>',
+        f'<div class="lbl" style="margin-bottom:8px">{title}</div>',
         unsafe_allow_html=True,
     )
 
     try:
         data, mime = db.get_receipt(link)
     except Exception:
-        st.error("Qəbz açılmadı. Drive icazələrini yoxlayın.")
+        st.error(("Sənəd" if docs else "Qəbz") + " açılmadı. Drive icazələrini yoxlayın.")
         return
 
     if mime == "application/pdf":
@@ -1988,9 +2007,9 @@ def receipt_panel(link, key):
 
     ext = mimetypes.guess_extension(mime) or ""
     st.download_button(
-        "Qəbzi yüklə",
+        "Sənədi yüklə" if docs else "Qəbzi yüklə",
         data,
-        file_name=f"qebz_{key}{ext}",
+        file_name=f"{'sened' if docs else 'qebz'}_{key}{ext}",
         mime=mime,
         key=f"dl_{key}",
     )
@@ -2598,6 +2617,13 @@ application_doc_dialog = _make_dialog("📄 Elektron ərizə", _application_doc_
 receipt_dialog = _make_dialog("🧾 Ödəniş qəbzi", _receipt_dialog_body)
 
 
+def _document_dialog_body(receipt, key):
+    receipt_panel(receipt, key=key, docs=True)
+
+
+document_dialog = _make_dialog("📎 Müvafiq sənəd", _document_dialog_body)
+
+
 def application_doc_button(items, key, label):
     """Ərizə həmişə açılır: təsdiqlənibsə Drive-dakı sənəd, təsdiqlənməyibsə cari məlumatlardan önizləmə.
     Sənəd yalnız düymə basılanda hazırlanır və pəncərədə açılır."""
@@ -2856,17 +2882,21 @@ def student_documents(fin):
     st.markdown('<div class="section">Qəbzlər və elektron ərizələr</div>', unsafe_allow_html=True)
     for n, items in enumerate(group_payments(apps), start=1):
         receipt = next((a["receipt"] for a in items if a["receipt"]), "")
+        docs = is_relevant_docs(items)
         key = f"stu_{fin}_{min(a['row'] for a in items)}"
         with st.container(border=True):
             st.markdown(
-                payment_header_html(n, items, items[0]["date"] or "—", receipt),
+                payment_header_html(n, items, items[0]["date"] or "—", receipt, docs=docs),
                 unsafe_allow_html=True,
             )
             if receipt:
-                if st.button("🧾 Qəbzə bax", key=f"rcpt_{key}"):
+                if docs:
+                    if st.button("📎 Müvafiq sənədə bax", key=f"rcpt_{key}"):
+                        document_dialog(receipt, key)
+                elif st.button("🧾 Qəbzə bax", key=f"rcpt_{key}"):
                     receipt_dialog(receipt, key)
             else:
-                st.caption("Qəbz yüklənməyib.")
+                st.caption("Sənəd yüklənməyib." if docs else "Qəbz yüklənməyib.")
             application_doc_preview(items, key)
             signed = next((x["signed_at"] for x in items if x.get("signed_at")), "")
             if signed:
@@ -2887,12 +2917,13 @@ def application_panels(student_fin, apps):
 
     for n, items in enumerate(group_payments(apps), start=1):
         receipt = next((a["receipt"] for a in items if a["receipt"]), "")
+        docs = is_relevant_docs(items)
         date_text = items[0]["date"] or "—"
         pay_key = f"{student_fin}_{min(a['row'] for a in items)}"
 
         with st.container(border=True):
             st.markdown(
-                payment_header_html(n, items, date_text, receipt),
+                payment_header_html(n, items, date_text, receipt, docs=docs),
                 unsafe_allow_html=True,
             )
             left, right = st.columns([1, 1], gap="large")
@@ -2906,7 +2937,9 @@ def application_panels(student_fin, apps):
                         application_editor(a)
             with right:
                 if receipt:
-                    receipt_panel(receipt, key=pay_key)
+                    receipt_panel(receipt, key=pay_key, docs=docs)
+                elif docs:
+                    st.warning("Tyutor tərəfindən müvafiq sənəd yüklənmədi.")
                 else:
                     st.warning("Tyutor tərəfindən qəbz yüklənmədi.")
                 application_doc_button(items, pay_key, label="📄 Ərizəyə bax")
