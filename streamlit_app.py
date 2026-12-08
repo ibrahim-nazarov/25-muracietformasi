@@ -1145,7 +1145,7 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
     # Tyutor tələbə adından həm 25%, həm də Gəlmədi növ müraciət yarada bilər. Tələbə yalnız 25% edir.
     if by_tutor:
         kind = choice_buttons(KIND_OPTIONS, f"{form_key}_kind")
-        st.caption("25% — ən çox 2 fən (ləğv olunmamış 25% fənləri də bu limitə daxildir). Gəlmədi — fənn sayına limit yoxdur. Fənlər açıq semestrə aiddir.")
+        st.caption("Gəlmədi — fənn sayına limit yoxdur. Fənlər açıq semestrə aiddir.")
     else:
         kind = KIND_25
     limited = kind == KIND_25
@@ -1189,7 +1189,10 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         unsafe_allow_html=True,
     )
     if limited:
-        st.caption("Ən azı 1 fənn seçilməlidir. İkinci fənn istəyə bağlıdır.")
+        st.info(
+            f"**25% müraciəti:** kreditin cəmindən asılı olmayaraq ən çox **{MAX_SUBJECTS} fən** seçilə bilər. "
+            f"Qalan hüquq: **{remaining_25} fən**. Ən azı 1 fənn seçilməlidir; ikinci fənn istəyə bağlıdır."
+        )
     else:
         st.caption("Gəlmədi növündə fənnlərin sayına limit yoxdur. Neçə fənn olduğunu seçin; hər fənn ayrı siyahıdan seçilir.")
         count = int(st.number_input(
@@ -1197,6 +1200,8 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
             min_value=1, max_value=len(keys), value=min(2, len(keys)), step=1,
             key=f"{form_key}_count",
         ))
+
+    st.caption("Artıq müraciət etdiyiniz fənlər siyahıda göstərilmir. Eyni fənn həm 25%, həm də Gəlmədi üçün seçilə bilməz.")
 
     with st.form(form_key):
         if limited:
@@ -1252,8 +1257,15 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         problems.append("1-ci fənni seçin." if limited else "Ən azı bir fənn seçin.")
     if len(chosen_keys) != len(set(chosen_keys)):
         problems.append("Eyni fənni iki dəfə seçmək olmaz.")
-    if limited and len(chosen_keys) > remaining_25:
-        problems.append(f"Ən çox {remaining_25} fənn seçə bilərsiniz.")
+    fresh = [x for x in db.list_applications(fin=student["fin"]) if x["status"] != STATUS_CANCELLED]
+    fresh_taken = {(x["subject"], x["semester"]) for x in fresh}
+    fresh_remaining_25 = max(MAX_SUBJECTS - sum(1 for x in fresh if app_kind(x) == KIND_25), 0)
+    if any((by_key[k]["subject"], by_key[k]["semester"]) in fresh_taken for k in chosen_keys):
+        problems.append("Seçdiyiniz fənlərdən biri üçün artıq müraciət var (25% və ya Gəlmədi). Eyni fənn yenidən seçilə bilməz.")
+    if limited and fresh_remaining_25 <= 0:
+        problems.append("Aktiv 25% müraciətlərinin limiti dolub. Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir.")
+    elif limited and len(chosen_keys) > fresh_remaining_25:
+        problems.append(f"25% müraciətində ən çox {fresh_remaining_25} fənn seçə bilərsiniz (kreditin cəmindən asılı deyil).")
     if receipt is None and not by_tutor:
         problems.append("Qəbzi yükləyin.")
     if receipt is not None and receipt.size > MAX_RECEIPT_MB * 1024 * 1024:
@@ -2006,6 +2018,7 @@ def build_application_docx(rows):
     rows — eyni FİN və tarixə aid fənn sətirləri."""
     active = [r for r in rows if r.get("status") != STATUS_CANCELLED] or list(rows)
     head = active[0]
+    exam_name = "Gəlmədi" if app_kind(head) == KIND_ABSENT else "25 Faiz"
     template = base64.b64decode(APPLICATION_TEMPLATE_B64)
     original = _docx_part(template)
     root = _parse_docx_xml(original)
@@ -2034,6 +2047,8 @@ def build_application_docx(rows):
             _replace_in_texts(list(paragraph.iter(WNS + "t")), APPLICATION_DATE, head.get("date", ""))
         elif _text_of(paragraph).strip().startswith("Bakı Dövlət"):
             _replace_in_texts(list(paragraph.iter(WNS + "t")), re.compile("Xanım"), "xanım")
+        elif _text_of(paragraph).strip().startswith("Nəzərinizə"):
+            _replace_in_texts(list(paragraph.iter(WNS + "t")), re.compile("25 Faiz"), exam_name)
         elif _text_of(paragraph).strip() == "ƏRİZƏ":
             _set_spaced_title(paragraph)
 
@@ -2105,14 +2120,19 @@ def application_preview_html(data):
                 '<table style="width:100%;border-collapse:collapse;margin:10px 0;font-size:14px">'
                 f"{rows_html}</table>"
             )
-    for footer in _footer_texts(data):
-        parts.append(
-            f'<p style="margin:18px 0 0;text-align:center;font-style:italic;font-size:13px">{esc(footer)}</p>'
-        )
+    footer_html = "".join(
+        f'<p style="margin:0;text-align:center;font-style:italic;font-size:13px">{esc(footer)}</p>'
+        for footer in _footer_texts(data)
+    )
+    # A4 şaquli vərəq: en 210 mm, şablonun kənar boşluqları; qeyd vərəqin ən altında
     return (
-        '<div style="background:#ffffff;color:#111827;padding:28px 32px;border:1px solid #e5e7eb;'
-        "border-radius:12px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6\">"
-        + "".join(parts) + "</div>"
+        '<div style="background:#ffffff;color:#111827;box-sizing:border-box;width:100%;max-width:210mm;'
+        'min-height:297mm;margin:0 auto;padding:52px 44px 40px;border:1px solid #d1d5db;'
+        'box-shadow:0 1px 4px rgba(0,0,0,.12);display:flex;flex-direction:column;'
+        "font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5\">"
+        + "".join(parts)
+        + ('<div style="margin-top:auto;padding-top:18px">' + footer_html + "</div>" if footer_html else "")
+        + "</div>"
     )
 
 
