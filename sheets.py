@@ -77,6 +77,7 @@ APP_COLS = {
     "status": "Müraciətin statusu",
     "receipt": "Ödənişin qəbzi",
     "application_link": "Ərizə",
+    "added_by": "Əlavə edən",
     "kind": "25% or Gəlmədi",
     "exam_note": "İmtahan qeydi",
 }
@@ -362,12 +363,16 @@ def _upload_receipt(data, name, mime=None):
     return result["link"]
 
 
+APP_OPTIONAL_KEYS = ("application_link", "added_by")  # köhnə Sheet-də yoxdursa avtomatik əlavə olunur
+
+
 def _ensure_app_headers(ws, headers):
-    """'Ərizə' sütunu köhnə Sheet-də yoxdursa, cədvəlin sonuna bir dəfəlik əlavə edir."""
-    header = APP_COLS["application_link"]
-    if header not in headers:
+    """Köhnə Sheet-də yoxdursa, 'Ərizə' və 'Əlavə edən' sütunlarını cədvəlin sonuna bir dəfəlik əlavə edir."""
+    missing = [APP_COLS[k] for k in APP_OPTIONAL_KEYS if APP_COLS[k] not in headers]
+    for header in missing:
         ws.update_cell(1, len(headers) + 1, header)
         headers = headers + [header]
+    if missing:
         _applications_rows.clear()
     return headers
 
@@ -375,6 +380,26 @@ def _ensure_app_headers(ws, headers):
 def upload_application_doc(data, name):
     """Doldurulmuş elektron ərizəni (.docx) Drive-a yükləyir və linkini qaytarır."""
     return _upload_receipt(data, name, mime=DOCX_MIME)
+
+
+def _set_kind_percent(ws, headers, records, response):
+    """'25%' növünü mətn kimi yox, faiz kimi yazır ki, Sheet-də formula çubuğunda ' işarəsi görünməsin."""
+    updated = ((response or {}).get("updates") or {}).get("updatedRange", "")
+    match = re.search(r"!([A-Z]+)(\d+):([A-Z]+)(\d+)$", updated)
+    if not match:
+        return
+    first_row = int(match.group(2))
+    kind_col = re.sub(r"\d", "", rowcol_to_a1(1, _col_index(headers, APP_COLS["kind"])))
+    data = [
+        {"range": f"{kind_col}{first_row + i}", "values": [[str(rec.get("kind", ""))]]}
+        for i, rec in enumerate(records)
+        if str(rec.get("kind", "")).endswith("%")
+    ]
+    if data:
+        try:
+            ws.batch_update(data, value_input_option="USER_ENTERED")
+        except Exception:  # sətirlər artıq yazılıb; yalnız görünüş düzəlişidir, göndərişi pozmamalıdır
+            pass
 
 
 def create_applications(records, receipt_bytes=None, receipt_name=None):
@@ -395,7 +420,8 @@ def create_applications(records, receipt_bytes=None, receipt_name=None):
         for key, header in APP_COLS.items():
             row[_col_index(headers, header) - 1] = str(record.get(key, ""))
         rows.append(row)
-    ws.append_rows(rows, value_input_option="RAW")
+    response = ws.append_rows(rows, value_input_option="RAW")
+    _set_kind_percent(ws, headers, records, response)
     _applications_rows.clear()
 
 
