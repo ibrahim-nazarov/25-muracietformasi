@@ -1808,6 +1808,158 @@ def application_editor(app):
         st.caption("Dəyişikliklər avtomatik yadda saxlanılır. Statusu geri qaytarmaq mümkün deyil.")
 
 
+RECEIPT_VIEWER_HTML = r"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Qəbz</title>
+<style>
+html, body { margin: 0; padding: 0; background: transparent; font-family: Arial, Helvetica, sans-serif; }
+.bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+button { padding: 6px 12px; border-radius: 8px; border: 1px solid #d1d5db; background: #ffffff; color: #111827; font-size: 15px; cursor: pointer; min-width: 38px; }
+button:hover { background: #f3f4f6; }
+#pct { font-size: 14px; color: #374151; min-width: 52px; text-align: center; }
+#hint { font-size: 12px; color: #6b7280; margin-left: auto; }
+#view { position: relative; height: __HEIGHT__px; overflow: hidden; background: #f3f4f6; border-radius: 14px; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+#view.dragging { cursor: grabbing; }
+#img { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; max-height: none; pointer-events: none; }
+#msg { font-size: 14px; color: #b91c1c; padding: 12px; }
+</style></head>
+<body>
+<div class="bar">
+  <button id="zout" type="button" title="Uzaqlaşdır">−</button>
+  <span id="pct">100%</span>
+  <button id="zin" type="button" title="Yaxınlaşdır">+</button>
+  <button id="fit" type="button">Sığdır</button>
+  <button id="one" type="button">100%</button>
+  <span id="hint">Təkər və ya barmaqla böyüdün</span>
+</div>
+<div id="view"><img id="img" alt="Qəbz" src="__SRC__"></div>
+<div id="msg"></div>
+<script>
+(function () {
+  var view = document.getElementById("view");
+  var img = document.getElementById("img");
+  var pct = document.getElementById("pct");
+  var msg = document.getElementById("msg");
+  var MIN = 0.1, MAX = 8;
+  var scale = 1, tx = 0, ty = 0, ready = false;
+  var pointers = {}, last = null, lastDist = 0;
+
+  function apply() {
+    img.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
+    pct.textContent = Math.round(scale * 100) + "%";
+  }
+  function fitScale() {
+    return Math.min(1, view.clientWidth / img.naturalWidth, view.clientHeight / img.naturalHeight);
+  }
+  function centerAt(s) {
+    scale = s;
+    tx = (view.clientWidth - img.naturalWidth * s) / 2;
+    ty = (view.clientHeight - img.naturalHeight * s) / 2;
+    apply();
+  }
+  function fit() { if (ready) { centerAt(fitScale()); } }
+  function actual() { if (ready) { centerAt(1); } }
+  function zoomAt(x, y, factor) {
+    if (!ready) { return; }
+    var next = Math.min(MAX, Math.max(MIN, scale * factor));
+    var k = next / scale;
+    tx = x - (x - tx) * k;
+    ty = y - (y - ty) * k;
+    scale = next;
+    apply();
+  }
+  function localPoint(e) {
+    var r = view.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+  function ids() { return Object.keys(pointers); }
+  function mid() {
+    var a = pointers[ids()[0]], b = pointers[ids()[1]];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  }
+  function dist() {
+    var a = pointers[ids()[0]], b = pointers[ids()[1]];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+  function resetGesture() {
+    if (ids().length >= 2) { last = mid(); lastDist = dist(); }
+  }
+
+  document.getElementById("zin").addEventListener("click", function () {
+    zoomAt(view.clientWidth / 2, view.clientHeight / 2, 1.25);
+  });
+  document.getElementById("zout").addEventListener("click", function () {
+    zoomAt(view.clientWidth / 2, view.clientHeight / 2, 1 / 1.25);
+  });
+  document.getElementById("fit").addEventListener("click", fit);
+  document.getElementById("one").addEventListener("click", actual);
+
+  view.addEventListener("wheel", function (e) {
+    if (!ready) { return; }
+    e.preventDefault();
+    var p = localPoint(e);
+    zoomAt(p.x, p.y, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
+
+  view.addEventListener("dblclick", function (e) {
+    if (!ready) { return; }
+    var p = localPoint(e);
+    if (scale > fitScale() * 1.01) { fit(); } else { zoomAt(p.x, p.y, 2.5); }
+  });
+
+  view.addEventListener("pointerdown", function (e) {
+    pointers[e.pointerId] = localPoint(e);
+    try { view.setPointerCapture(e.pointerId); } catch (err) { }
+    view.classList.add("dragging");
+    resetGesture();
+  });
+  view.addEventListener("pointermove", function (e) {
+    if (!pointers[e.pointerId]) { return; }
+    e.preventDefault();
+    var prev = pointers[e.pointerId];
+    var cur = localPoint(e);
+    pointers[e.pointerId] = cur;
+    if (ids().length >= 2) {
+      var m = mid(), d = dist();
+      if (lastDist > 0 && d > 0) { zoomAt(m.x, m.y, d / lastDist); }
+      tx += m.x - last.x;
+      ty += m.y - last.y;
+      apply();
+      last = m;
+      lastDist = d;
+    } else {
+      tx += cur.x - prev.x;
+      ty += cur.y - prev.y;
+      apply();
+    }
+  });
+  function release(e) {
+    if (!pointers[e.pointerId]) { return; }
+    delete pointers[e.pointerId];
+    if (ids().length === 0) { view.classList.remove("dragging"); }
+    resetGesture();
+  }
+  view.addEventListener("pointerup", release);
+  view.addEventListener("pointercancel", release);
+
+  img.addEventListener("load", function () { ready = true; fit(); });
+  img.addEventListener("error", function () {
+    view.style.display = "none";
+    msg.textContent = "Bu şəkil brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.";
+  });
+  if (img.complete && img.naturalWidth > 0) { ready = true; fit(); }
+  window.addEventListener("resize", fit);
+})();
+</script>
+</body></html>
+"""
+
+
+def receipt_viewer_html(data, mime):
+    """Şəkil qəbzi üçün baxış: +/− düymələri, təkərlə və barmaqla yaxınlaşdırma, sürüşdürmə, sığdırma."""
+    src = f"data:{escape(mime, quote=True)};base64,{base64.b64encode(data).decode('ascii')}"
+    return RECEIPT_VIEWER_HTML.replace("__SRC__", src).replace("__HEIGHT__", "520")
+
+
 def receipt_panel(link, key):
     """Ödəniş qəbzi: önizləmə, yaxınlıq və yükləmə. Bir ödənişə aid qəbz yalnız bir dəfə göstərilir."""
     st.markdown(
@@ -1821,27 +1973,16 @@ def receipt_panel(link, key):
         st.error("Qəbz açılmadı. Drive icazələrini yoxlayın.")
         return
 
-    zoom = st.slider(
-        "Yaxınlıq (%)",
-        min_value=50,
-        max_value=300,
-        value=100,
-        step=10,
-        key=f"zoom_{key}",
-    )
-
     if mime == "application/pdf":
+        # PDF brauzerin öz baxıcısında açılır: səhifə eni ilə başlayır, yaxınlaşdırma və barmaqla böyütmə onda var
         b64 = base64.b64encode(data).decode()
         components.html(
-            f'<iframe src="data:application/pdf;base64,{b64}#zoom={zoom}" '
-            f'style="width:100%;height:600px;border:none;border-radius:14px;"></iframe>',
-            height=620,
+            f'<iframe src="data:application/pdf;base64,{b64}#view=FitH" '
+            f'style="width:100%;height:640px;border:none;border-radius:14px;"></iframe>',
+            height=660,
         )
     elif mime.startswith("image/"):
-        try:
-            st.image(data, width=int(480 * zoom / 100))
-        except Exception:  # məsələn HEIC kimi brauzerin oxumadığı format
-            st.info("Bu şəkil brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.")
+        components.html(receipt_viewer_html(data, mime), height=600)
     else:
         st.info("Bu fayl brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.")
 
