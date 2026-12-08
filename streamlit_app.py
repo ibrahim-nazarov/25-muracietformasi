@@ -1292,29 +1292,25 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
             "exam_score": "",
             "result": "",
             "status": STATUS_APPROVED if kind == KIND_ABSENT else STATUS_RECEIVED,
-            "added_by": ADDED_BY_TUTOR if by_tutor else "",
+            "added_by": ADDED_BY_TUTOR if by_tutor else ADDED_BY_STUDENT,
         }
         for s in chosen
     ]
 
-    doc_bytes, doc_error = None, ""
     try:
         doc_bytes = build_application_docx(records)
     except Exception as e:
-        doc_error = f"{type(e).__name__}: {str(e)[:300]}"
-    approved_records = [r for r in records if r["status"] == STATUS_APPROVED]
-    if approved_records:
-        if doc_bytes is None:
-            st.error(f"Elektron ərizə yaradılmadı, müraciət saxlanılmadı. Səbəb: {doc_error}")
-            return
-        try:
-            link = db.upload_application_doc(doc_bytes, application_file_name(records))
-        except Exception as e:
-            st.error("Elektron ərizə Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:")
-            st.code(f"{type(e).__name__}: {str(e)[:800]}")
-            return
-        for record in approved_records:
-            record["application_link"] = link
+        st.error("Elektron ərizə yaradılmadı, müraciət saxlanılmadı. Səbəb:")
+        st.code(f"{type(e).__name__}: {str(e)[:800]}")
+        return
+    try:
+        link = db.upload_application_doc(doc_bytes, application_file_name(records))
+    except Exception as e:
+        st.error("Elektron ərizə Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:")
+        st.code(f"{type(e).__name__}: {str(e)[:800]}")
+        return
+    for record in records:
+        record["application_link"] = link
 
     try:
         db.create_applications(
@@ -1334,10 +1330,8 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
     else:
         msg = f"{len(chosen)} fən üzrə müraciətiniz qəbul edildi."
 
-    if not by_tutor and doc_bytes is not None:
+    if not by_tutor:
         st.session_state["flash_doc"] = {"name": application_file_name(records), "data": doc_bytes}
-    if doc_bytes is None and doc_error:
-        msg += f" Elektron ərizə göstərilə bilmədi: {doc_error}"
     st.session_state["flash"] = msg
     st.rerun()
 
@@ -1623,7 +1617,8 @@ def save_application(app):
     new_status = st.session_state.get(_wk("status", row), app["status"])
     if new_status not in allowed_statuses(app["status"]):
         errors.append("Bu statusa keçid mümkün deyil.")
-    if new_status == STATUS_APPROVED and app["status"] != STATUS_APPROVED and not errors and not notices:
+    if (new_status == STATUS_APPROVED and app["status"] != STATUS_APPROVED and not errors and not notices
+            and not app.get("application_link")):
         try:
             desired["application_link"] = ensure_application_link(app)
         except Exception as e:
@@ -1772,7 +1767,8 @@ def receipt_panel(link, key):
 
 # ---------- Elektron ərizə (Word şablonu) ----------
 
-APPLICATION_ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII"}
+COURSE_ORDINAL = {1: "1-ci", 2: "2-ci", 3: "3-cü", 4: "4-cü", 5: "5-ci",
+                  6: "6-cı", 7: "7-ci", 8: "8-ci", 9: "9-cu", 10: "10-cu"}
 NO_ENTRY_TEXT = "Məlumat tapılmadı"
 APPLICATION_DATE = re.compile(r"\d{2}\.\d{2}\.\d{4}(?: \d{2}:\d{2}:\d{2})?")
 
@@ -1783,13 +1779,16 @@ def application_file_name(rows):
     return safe_filename(f"{first['name']} {first['fin']} ərizə {stamp}") + ".docx"
 
 
-def _course_label(value):
+def _course_ordinal(value):
+    """Kurs sənəddə sıra kimi yazılır: 4 → 4-cü."""
     text = str(value or "").strip()
-    return APPLICATION_ROMAN.get(int(text), text) if text.isdigit() else text
+    return COURSE_ORDINAL.get(int(text), text) if text.isdigit() else text
 
 
 ADDED_BY_TUTOR = "Tyutor"
 TUTOR_ADDED_NOTE = "Tyutor tərəfindən manual olaraq əlavə edilib."
+ADDED_BY_STUDENT = "Tələbə"
+STUDENT_ADDED_NOTE = "Tələbə özü müraciət edibdir."
 WNS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 RNS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
@@ -1919,6 +1918,14 @@ def _set_cell_text(cell, text):
     _set_run_text(runs[0], text)
 
 
+def _set_spaced_title(paragraph):
+    nodes = list(paragraph.iter(WNS + "t"))
+    if nodes:
+        _set_t(nodes[0], "Ə R İ Z Ə")
+        for node in nodes[1:]:
+            _set_t(node, "")
+
+
 def _set_fonts(fonts):
     for attr in FONT_ATTRS:
         fonts.set(WNS + attr, APPLICATION_FONT)
@@ -1984,6 +1991,16 @@ def _footer_texts(data):
     return texts
 
 
+def _footer_note(active):
+    """A4-ün aşağısındakı qeyd: tyutor əlavə edibsə tyutor qeydi, tələbə özü göndəribsə tələbə qeydi."""
+    added = {r.get("added_by") for r in active}
+    if ADDED_BY_TUTOR in added:
+        return TUTOR_ADDED_NOTE
+    if ADDED_BY_STUDENT in added:
+        return STUDENT_ADDED_NOTE
+    return ""
+
+
 def build_application_docx(rows):
     """Şablonu tələbənin məlumatları ilə doldurur (python-docx tələb olunmur).
     rows — eyni FİN və tarixə aid fənn sətirləri."""
@@ -2000,9 +2017,9 @@ def build_application_docx(rows):
     values = [
         f"{head.get('specialty', '')} ixtisası",
         head.get("division", ""),
-        _course_label(head.get("course")),
+        _course_ordinal(head.get("course")),
         f"{head.get('group', '')}-ci qrup",
-        head.get("payment_form", ""),
+        f"{head.get('payment_form', '')} əsaslarla",
         head.get("name", ""),
         f"Elektron imzalanıb, FIN kod: {head.get('fin', '')}",
     ]
@@ -2015,6 +2032,10 @@ def build_application_docx(rows):
     for paragraph in paragraphs:
         if _text_of(paragraph).strip().startswith("Tarix:"):
             _replace_in_texts(list(paragraph.iter(WNS + "t")), APPLICATION_DATE, head.get("date", ""))
+        elif _text_of(paragraph).strip().startswith("Bakı Dövlət"):
+            _replace_in_texts(list(paragraph.iter(WNS + "t")), re.compile("Xanım"), "xanım")
+        elif _text_of(paragraph).strip() == "ƏRİZƏ":
+            _set_spaced_title(paragraph)
 
     table = body.find(WNS + "tbl")
     subjects = [
@@ -2034,12 +2055,13 @@ def build_application_docx(rows):
 
     _force_arial(root)
     replacements, additions = {}, {}
-    if any(r.get("added_by") for r in active):
-        # Tyutor əlavə edibsə, qeyd A4-ün aşağısında (footer) yazılır
+    note = _footer_note(active)
+    if note:
+        # Qeyd A4-ün aşağısında (footer) yazılır
         _add_footer_reference(root)
         replacements[DOCX_RELS_PART] = _with_footer_rel(_docx_part(template, DOCX_RELS_PART))
         replacements[DOCX_TYPES_PART] = _with_footer_type(_docx_part(template, DOCX_TYPES_PART))
-        additions[DOCX_FOOTER_PART] = _footer_xml(TUTOR_ADDED_NOTE)
+        additions[DOCX_FOOTER_PART] = _footer_xml(note)
     replacements[DOCX_DOCUMENT_PART] = _serialize_docx_xml(root, original, "document")
 
     styles_original = _docx_part(template, DOCX_STYLES_PART)
