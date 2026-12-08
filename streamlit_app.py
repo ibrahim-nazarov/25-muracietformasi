@@ -2103,22 +2103,38 @@ def _signature_run_xml(cx, cy):
     )
 
 
+SIGNATURE_MAX_CX = 1260000  # 3,5 sm (EMU)
+SIGNATURE_MAX_CY = 540000   # 1,5 sm (EMU)
+
+
 def _insert_signature(paragraphs, slot_run, png):
-    """İmza şəklini "FIN kod" yazısından əvvəl, eyni abzasda (Tələbənin imzası yerində) qoyur."""
+    """İmza şəklini "Tələbənin imzası:" yazısının üstündə qoyur; hamısı sənədin sağ sütununda, mərkəzdə qalır.
+    İmza həmişə 3,5 × 1,5 sm çərçivəyə sığdırılır: böyük çəkilmiş imza sənədi uzatmır."""
     width, height = _png_size(png)
-    cx = 1080000  # 3 sm (EMU)
+    cx = SIGNATURE_MAX_CX
     cy = round(cx * height / width)
-    if cy > 720000:  # 2 sm-dən hündür olmasın
-        cy = 720000
+    if cy > SIGNATURE_MAX_CY:
+        cy = SIGNATURE_MAX_CY
         cx = round(cy * width / height)
     image_run = ET.fromstring(_signature_run_xml(cx, cy))
     break_run = ET.fromstring(f'<w:r xmlns:w="{WNS[1:-1]}"><w:br/></w:r>')
     for paragraph in paragraphs:
-        for index, child in enumerate(list(paragraph)):
-            if child is slot_run:
-                paragraph.insert(index, image_run)
-                paragraph.insert(index + 1, break_run)
-                return
+        children = list(paragraph)
+        if not any(child is slot_run for child in children):
+            continue
+        before = [c for c in children[:children.index(slot_run)] if c.tag == WNS + "r"]
+        label_run = next(r for r in before if _text_of(r).strip())
+        # Şablondakı boşluqları silirik: imza yuxarıda, "Tələbənin imzası:" altında, "FIN kod" onun altında, hamısı mərkəzdə
+        _set_run_text(label_run, _text_of(label_run).strip())
+        for run in before:
+            if run is not label_run:
+                _set_run_text(run, "")
+        label_index = list(paragraph).index(label_run)
+        paragraph.insert(label_index, image_run)
+        paragraph.insert(label_index + 1, ET.fromstring(f'<w:r xmlns:w="{WNS[1:-1]}"><w:br/></w:r>'))
+        paragraph.insert(list(paragraph).index(slot_run), break_run)
+        _right_column(paragraph)  # imza, etiket və "FIN kod" sağ sütunda, mərkəzdə
+        return
     raise RuntimeError("İmza yerini tapmaq mümkün olmadı")
 
 
@@ -2133,6 +2149,48 @@ def _tighten_before_signature(body, slot_run, count):
             break
         body.remove(el)
         removed += 1
+
+
+SIGNATURE_COLUMN_LEFT = 4956  # başlıqla eyni girinti (twips): sənədin sağ sütunu
+
+
+def _right_column(paragraph):
+    """Abzanı sənədin sağ sütununa qoyur və mərkəzə düzür (imza bloku üçün)."""
+    ppr = paragraph.find(WNS + "pPr")
+    if ppr is None:
+        ppr = ET.Element(WNS + "pPr")
+        paragraph.insert(0, ppr)
+    ind = ppr.find(WNS + "ind")
+    if ind is None:
+        ind = ET.Element(WNS + "ind")
+        anchor = ppr.find(WNS + "jc")
+        if anchor is None:
+            anchor = ppr.find(WNS + "rPr")
+        if anchor is not None:
+            ppr.insert(list(ppr).index(anchor), ind)
+        else:
+            ppr.append(ind)
+    ind.set(WNS + "left", str(SIGNATURE_COLUMN_LEFT))
+    ind.set(WNS + "right", "0")
+    jc = ppr.find(WNS + "jc")
+    if jc is None:
+        jc = ET.Element(WNS + "jc")
+        anchor = ppr.find(WNS + "rPr")
+        if anchor is not None:
+            ppr.insert(list(ppr).index(anchor), jc)
+        else:
+            ppr.append(jc)
+    jc.set(WNS + "val", "center")
+
+
+def _center_line(paragraph):
+    """Abzası sağ sütunda mərkəzə düzür və kənar boşluqları silir (imzalı sənəddə müraciət tarixi üçün)."""
+    runs = paragraph.findall(WNS + "r")
+    if runs:
+        _set_run_text(runs[0], _text_of(paragraph).strip())
+        for run in runs[1:]:
+            _set_run_text(run, "")
+    _right_column(paragraph)
 
 
 def _with_image_rel(rels_bytes):
@@ -2212,6 +2270,8 @@ def build_application_docx(rows, signature=None, pending=False):
     for paragraph in paragraphs:
         if _text_of(paragraph).strip().startswith("Tarix:"):
             _replace_in_texts(list(paragraph.iter(WNS + "t")), APPLICATION_DATE, head.get("date", ""))
+            if signature:
+                _center_line(paragraph)  # imzalı sənəddə müraciət vaxtı imzanın altında, mərkəzdə
         elif _text_of(paragraph).strip().startswith("Bakı Dövlət"):
             _replace_in_texts(list(paragraph.iter(WNS + "t")), re.compile("Xanım"), "xanım")
         elif _text_of(paragraph).strip().startswith("Nəzərinizə"):
@@ -2270,7 +2330,7 @@ def _paragraph_inline_html(paragraph, sig_src):
             pieces.append("<br>")
         elif run.find(WNS + "drawing") is not None:
             if sig_src:
-                pieces.append(f'<img src="{sig_src}" alt="İmza" style="height:56px;vertical-align:middle">')
+                pieces.append(f'<img src="{sig_src}" alt="İmza" style="max-width:132px;max-height:57px;vertical-align:middle">')
         else:
             pieces.append(esc(_text_of(run)))
     return "".join(pieces).rstrip()
@@ -2470,6 +2530,30 @@ button.primary { background: #166534; border-color: #166534; color: #ffffff; }
     if (!drawn) { drawn = true; hint.style.display = "none"; msg.textContent = ""; }
   }
   function end() { drawing = false; }
+  // Boş kənarları kəsir: imza həmişə eyni ölçüdə sənədə düşsün (böyük və ya kiçik çəkilməsindən asılı olmayaraq)
+  function inkPng() {
+    var w = canvas.width, h = canvas.height;
+    var px = ctx.getImageData(0, 0, w, h).data;
+    var minX = w, minY = h, maxX = -1, maxY = -1;
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        if (px[(y * w + x) * 4 + 3] > 0) {
+          if (x < minX) { minX = x; }
+          if (x > maxX) { maxX = x; }
+          if (y < minY) { minY = y; }
+          if (y > maxY) { maxY = y; }
+        }
+      }
+    }
+    if (maxX < 0) { return canvas.toDataURL("image/png"); }
+    var pad = Math.round(8 * (window.devicePixelRatio || 1));
+    minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+    maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
+    var out = document.createElement("canvas");
+    out.width = maxX - minX + 1; out.height = maxY - minY + 1;
+    out.getContext("2d").drawImage(canvas, minX, minY, out.width, out.height, 0, 0, out.width, out.height);
+    return out.toDataURL("image/png");
+  }
   function clearPad() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawn = false; hint.style.display = "block";
@@ -2484,7 +2568,7 @@ button.primary { background: #166534; border-color: #166534; color: #ffffff; }
   document.getElementById("clear").addEventListener("click", clearPad);
   document.getElementById("send").addEventListener("click", function () {
     if (!drawn) { msg.textContent = "Əvvəlcə imzanızı çəkin."; return; }
-    send("streamlit:setComponentValue", { value: canvas.toDataURL("image/png"), dataType: "json" });
+    send("streamlit:setComponentValue", { value: inkPng(), dataType: "json" });
   });
 
   window.addEventListener("message", function (event) {
