@@ -7,6 +7,7 @@ import json
 import math
 import mimetypes
 import re
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -1052,6 +1053,9 @@ def login_page():
 # ---------- Tələbə ----------
 
 def apply_form(student, tutor):
+    if st.session_state.get("draft"):
+        draft_panel(student)
+        return
     season = tutor["season"] if tutor else ""
     deadline = tutor["deadline"] if tutor else None
 
@@ -1157,8 +1161,6 @@ def student_page(fin):
     flash = st.session_state.pop("flash", None)
     if flash:
         st.success(flash)
-
-    show_flash_doc()
 
     nav = st.radio(
         "Bölmə", [STUDENT_NAV_NEW, STUDENT_NAV_MINE], horizontal=True,
@@ -1358,6 +1360,26 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         for s in chosen
     ]
 
+    if not by_tutor:
+        # Tələbə müraciəti imzalanana qədər qəbul olunmur: əvvəl ilkin qaralama göstərilir
+        try:
+            draft_doc = build_application_docx(records, pending=True)
+        except Exception as e:
+            st.error("Ərizə qaralaması yaradılmadı. Səbəb:")
+            st.code(f"{type(e).__name__}: {str(e)[:800]}")
+            return
+        st.session_state["draft"] = {
+            "id": now.strftime("%H%M%S%f"),
+            "records": records,
+            "doc": draft_doc,
+            "receipt": receipt.getvalue() if receipt is not None else None,
+            "receipt_name": file_name,
+            "signing": False,
+            "done": "",
+        }
+        st.rerun()
+        return
+
     try:
         doc_bytes = build_application_docx(records)
     except Exception as e:
@@ -1401,9 +1423,6 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         if receipt is None:
             msg += " Qəbz tutor tərəfindən yüklənmədi."
         st.session_state["flash"] = msg
-    else:
-        st.session_state["flash_doc"] = {"name": doc_name, "data": doc_bytes}
-        st.session_state["celebrate"] = True
     st.rerun()
 
 
@@ -1869,6 +1888,11 @@ DOCX_RELS_PART = "word/_rels/document.xml.rels"
 DOCX_TYPES_PART = "[Content_Types].xml"
 DOCX_FOOTER_PART = "word/footer1.xml"
 DOCX_FOOTER_RID = "rIdArizeFooter"
+SIGNATURE_PART = "word/media/signature.png"
+SIGNATURE_RID = "rIdSignature"
+SIGNATURE_DOC_ID = 9001
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 APPLICATION_FONT = "Arial"
 FONT_ATTRS = ("ascii", "hAnsi", "cs", "eastAsia")
 THEME_FONT_ATTRS = ("asciiTheme", "hAnsiTheme", "cstheme", "eastAsiaTheme")
@@ -2046,6 +2070,86 @@ def _with_footer_type(types_bytes):
     return types_bytes.decode("utf-8").replace("</Types>", override + "</Types>").encode("utf-8")
 
 
+def _with_picture_ns(xml_bytes):
+    """Kök elementə şəkil üçün ad fəzalarını (a, pic) əlavə edir ki, imza şəkli düzgün yazılsın."""
+    if b"xmlns:pic=" in xml_bytes:
+        return xml_bytes
+    decl = (f'xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}" ').encode("utf-8")
+    return xml_bytes.replace(b"<w:document ", b"<w:document " + decl, 1)
+
+
+def _png_size(png):
+    """PNG-in en və hündürlüyü (IHDR başlığından)."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise RuntimeError("İmza PNG formatında deyil")
+    return int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+
+
+def _signature_run_xml(cx, cy):
+    return (
+        f'<w:r xmlns:w="{WNS[1:-1]}" xmlns:r="{RNS[1:-1]}" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+        f'xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">'
+        '<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+        f'<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        f'<wp:docPr id="{SIGNATURE_DOC_ID}" name="Tələbənin imzası"/>'
+        '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+        f'<a:graphic><a:graphicData uri="{PIC_NS}">'
+        f'<pic:pic><pic:nvPicPr><pic:cNvPr id="{SIGNATURE_DOC_ID}" name="imza.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<pic:blipFill><a:blip r:embed="{SIGNATURE_RID}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+        '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+    )
+
+
+def _insert_signature(paragraphs, slot_run, png):
+    """İmza şəklini "FIN kod" yazısından əvvəl, eyni abzasda (Tələbənin imzası yerində) qoyur."""
+    width, height = _png_size(png)
+    cx = 1080000  # 3 sm (EMU)
+    cy = round(cx * height / width)
+    if cy > 720000:  # 2 sm-dən hündür olmasın
+        cy = 720000
+        cx = round(cy * width / height)
+    image_run = ET.fromstring(_signature_run_xml(cx, cy))
+    break_run = ET.fromstring(f'<w:r xmlns:w="{WNS[1:-1]}"><w:br/></w:r>')
+    for paragraph in paragraphs:
+        for index, child in enumerate(list(paragraph)):
+            if child is slot_run:
+                paragraph.insert(index, image_run)
+                paragraph.insert(index + 1, break_run)
+                return
+    raise RuntimeError("İmza yerini tapmaq mümkün olmadı")
+
+
+def _tighten_before_signature(body, slot_run, count):
+    """İmza şəkli sənədi uzadır: imzadan əvvəlki boş abzaslardan bir neçəsini çıxarır ki, sənəd bir səhifədə qalsın."""
+    children = list(body)
+    sign_paragraph = next(el for el in children if el.tag == WNS + "p" and any(r is slot_run for r in el))
+    index = next(i for i, el in enumerate(children) if el is sign_paragraph)
+    removed = 0
+    for el in reversed(children[:index]):
+        if removed == count or el.tag != WNS + "p" or _text_of(el).strip():
+            break
+        body.remove(el)
+        removed += 1
+
+
+def _with_image_rel(rels_bytes):
+    rel = (f'<Relationship Id="{SIGNATURE_RID}" '
+           'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+           'Target="media/signature.png"/>')
+    return rels_bytes.decode("utf-8").replace("</Relationships>", rel + "</Relationships>").encode("utf-8")
+
+
+def _with_png_type(types_bytes):
+    text = types_bytes.decode("utf-8")
+    if 'Extension="png"' in text:
+        return types_bytes
+    text = re.sub(r"(<Types\b[^>]*>)", r'\1<Default Extension="png" ContentType="image/png"/>', text, count=1)
+    return text.encode("utf-8")
+
+
 def _add_footer_reference(root):
     sect = root.find(WNS + "body").find(WNS + "sectPr")
     sect.insert(0, ET.Element(WNS + "footerReference",
@@ -2072,14 +2176,14 @@ def _footer_note(active):
     return ""
 
 
-def build_application_docx(rows):
+def build_application_docx(rows, signature=None, pending=False):
     """Şablonu tələbənin məlumatları ilə doldurur (python-docx tələb olunmur).
     rows — eyni FİN və tarixə aid fənn sətirləri."""
     active = [r for r in rows if r.get("status") != STATUS_CANCELLED] or list(rows)
     head = active[0]
     exam_name = "Gəlmədi" if app_kind(head) == KIND_ABSENT else "25 Faiz"
     template = base64.b64decode(APPLICATION_TEMPLATE_B64)
-    original = _docx_part(template)
+    original = _with_picture_ns(_docx_part(template))
     root = _parse_docx_xml(original)
     body = root.find(WNS + "body")
     paragraphs = body.findall(WNS + "p")
@@ -2093,13 +2197,17 @@ def build_application_docx(rows):
         f"{head.get('group', '')}-ci qrup",
         f"{head.get('payment_form', '')} əsaslarla",
         head.get("name", ""),
-        f"Elektron imzalanıb, FIN kod: {head.get('fin', '')}",
+        (f"FIN kod: {head.get('fin', '')}" if signature
+         else f"{'İmza gözlənilir' if pending else 'Elektron imzalanıb'}, FIN kod: {head.get('fin', '')}"),
     ]
     if len(slots) != len(values):
         raise RuntimeError("Ərizə şablonu gözlənilən formada deyil")
     for run, value in zip(slots, values):
         _set_run_text(run, value)
         _remove_highlight(run)
+    if signature:
+        _insert_signature(paragraphs, slots[-1], signature)
+        _tighten_before_signature(body, slots[-1], count=3)
 
     for paragraph in paragraphs:
         if _text_of(paragraph).strip().startswith("Tarix:"):
@@ -2130,12 +2238,21 @@ def build_application_docx(rows):
     _force_arial(root)
     replacements, additions = {}, {}
     note = _footer_note(active)
-    if note:
-        # Qeyd A4-ün aşağısında (footer) yazılır
-        _add_footer_reference(root)
-        replacements[DOCX_RELS_PART] = _with_footer_rel(_docx_part(template, DOCX_RELS_PART))
-        replacements[DOCX_TYPES_PART] = _with_footer_type(_docx_part(template, DOCX_TYPES_PART))
-        additions[DOCX_FOOTER_PART] = _footer_xml(note)
+    if note or signature:
+        rels = _docx_part(template, DOCX_RELS_PART)
+        types = _docx_part(template, DOCX_TYPES_PART)
+        if note:
+            # Qeyd A4-ün aşağısında (footer) yazılır
+            _add_footer_reference(root)
+            rels = _with_footer_rel(rels)
+            types = _with_footer_type(types)
+            additions[DOCX_FOOTER_PART] = _footer_xml(note)
+        if signature:
+            rels = _with_image_rel(rels)
+            types = _with_png_type(types)
+            additions[SIGNATURE_PART] = signature
+        replacements[DOCX_RELS_PART] = rels
+        replacements[DOCX_TYPES_PART] = types
     replacements[DOCX_DOCUMENT_PART] = _serialize_docx_xml(root, original, "document")
 
     styles_original = _docx_part(template, DOCX_STYLES_PART)
@@ -2143,6 +2260,20 @@ def build_application_docx(rows):
     _force_arial(styles_root)
     replacements[DOCX_STYLES_PART] = _serialize_docx_xml(styles_root, styles_original, "styles")
     return _write_docx(template, replacements, additions)
+
+
+def _paragraph_inline_html(paragraph, sig_src):
+    """Abzasın içi: mətn run-ları və imza şəkli Word-dakı sırada."""
+    pieces = []
+    for run in paragraph.findall(WNS + "r"):
+        if run.find(WNS + "br") is not None:
+            pieces.append("<br>")
+        elif run.find(WNS + "drawing") is not None:
+            if sig_src:
+                pieces.append(f'<img src="{sig_src}" alt="İmza" style="height:56px;vertical-align:middle">')
+        else:
+            pieces.append(esc(_text_of(run)))
+    return "".join(pieces).rstrip()
 
 
 def _twips_px(value):
@@ -2157,6 +2288,10 @@ def application_preview_html(data):
     """Word faylını ekranda kağız kimi göstərmək üçün sadə HTML önizləməsi (Arial)."""
     root = _parse_docx_xml(_docx_part(data))
     body = root.find(WNS + "body")
+    try:
+        sig_src = "data:image/png;base64," + base64.b64encode(_docx_part(data, SIGNATURE_PART)).decode("ascii")
+    except KeyError:
+        sig_src = ""
     align_css = {"center": "center", "right": "right", "end": "right",
                  "both": "justify", "left": "left", "start": "left"}
     parts = []
@@ -2166,6 +2301,7 @@ def application_preview_html(data):
             if not text.strip():
                 parts.append('<div style="height:10px"></div>')
                 continue
+            inline = _paragraph_inline_html(child, sig_src)
             jc = child.find(WNS + "pPr/" + WNS + "jc")
             align = align_css.get(jc.get(WNS + "val") if jc is not None else "", "left")
             runs = [r for r in child.findall(WNS + "r") if _text_of(r).strip()]
@@ -2182,7 +2318,7 @@ def application_preview_html(data):
                 border = "border-bottom:1px solid #111827;padding-bottom:2px;"
             parts.append(
                 f'<p style="margin:0 0 6px;text-align:{align};font-weight:{weight};{indent}{border}'
-                f'white-space:pre-wrap">{esc(text)}</p>'
+                f'white-space:pre-wrap">{inline}</p>'
             )
         elif child.tag == WNS + "tbl":
             rows_html = "".join(
@@ -2279,20 +2415,185 @@ def application_doc_button(items, key, label):
     application_doc_dialog(data, note, application_file_name(items))
 
 
-def show_flash_doc():
-    """Tələbə müraciət göndərəndən sonra doldurulmuş ərizəni dərhal göstərir."""
-    doc = st.session_state.get("flash_doc")
-    if not doc:
-        return
-    with st.expander("📄 Elektron ərizəniz", expanded=True):
-        st.markdown(application_preview_html(doc["data"]), unsafe_allow_html=True)
-        st.download_button(
-            "Ərizəni yüklə",
-            doc["data"],
-            file_name=doc["name"],
-            mime=db.DOCX_MIME,
-            key="dl_flash_doc",
-        )
+SIGNATURE_PAD_HTML = r"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>İmza</title>
+<style>
+html, body { margin: 0; padding: 0; background: transparent; font-family: Arial, Helvetica, sans-serif; }
+#box { position: relative; border: 2px dashed #9ca3af; border-radius: 12px; background: #ffffff; }
+#pad { display: block; width: 100%; height: 200px; border-radius: 10px; touch-action: none; cursor: crosshair; }
+#hint { position: absolute; left: 14px; top: 10px; color: #9ca3af; font-size: 14px; pointer-events: none; }
+.bar { display: flex; gap: 10px; margin-top: 10px; }
+button { padding: 9px 16px; border-radius: 8px; border: 1px solid #d1d5db; background: #ffffff; color: #111827; font-size: 14px; cursor: pointer; }
+button.primary { background: #166534; border-color: #166534; color: #ffffff; }
+#msg { margin-top: 8px; min-height: 16px; font-size: 13px; color: #b91c1c; }
+</style></head>
+<body>
+<div id="box"><div id="hint">İmzanızı buraya çəkin</div><canvas id="pad"></canvas></div>
+<div class="bar"><button id="clear" type="button">Təmizlə</button><button id="send" type="button" class="primary">İmzanı təsdiqlə</button></div>
+<div id="msg"></div>
+<script>
+(function () {
+  var canvas = document.getElementById("pad");
+  var ctx = canvas.getContext("2d");
+  var hint = document.getElementById("hint");
+  var msg = document.getElementById("msg");
+  var drawing = false, drawn = false, last = null, sizedWidth = 0;
+
+  function send(type, data) {
+    var payload = { isStreamlitMessage: true, type: type };
+    for (var k in data) { payload[k] = data[k]; }
+    window.parent.postMessage(payload, "*");
+  }
+  function frameHeight() {
+    send("streamlit:setFrameHeight", { height: document.body.scrollHeight + 4 });
+  }
+  function resize() {
+    var ratio = window.devicePixelRatio || 1;
+    sizedWidth = canvas.clientWidth;
+    canvas.width = Math.round(sizedWidth * ratio);
+    canvas.height = Math.round(canvas.clientHeight * ratio);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.lineWidth = 2.8; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#111827";
+  }
+  function point(e) {
+    var r = canvas.getBoundingClientRect();
+    var p = e.touches ? e.touches[0] : e;
+    return { x: p.clientX - r.left, y: p.clientY - r.top };
+  }
+  function start(e) { e.preventDefault(); drawing = true; last = point(e); }
+  function move(e) {
+    if (!drawing) { return; }
+    e.preventDefault();
+    var p = point(e);
+    ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+    last = p;
+    if (!drawn) { drawn = true; hint.style.display = "none"; msg.textContent = ""; }
+  }
+  function end() { drawing = false; }
+  function clearPad() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawn = false; hint.style.display = "block";
+  }
+
+  canvas.addEventListener("mousedown", start);
+  canvas.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", end);
+  canvas.addEventListener("touchstart", start, { passive: false });
+  canvas.addEventListener("touchmove", move, { passive: false });
+  canvas.addEventListener("touchend", end);
+  document.getElementById("clear").addEventListener("click", clearPad);
+  document.getElementById("send").addEventListener("click", function () {
+    if (!drawn) { msg.textContent = "Əvvəlcə imzanızı çəkin."; return; }
+    send("streamlit:setComponentValue", { value: canvas.toDataURL("image/png"), dataType: "json" });
+  });
+
+  window.addEventListener("message", function (event) {
+    if (!event.data || event.data.type !== "streamlit:render") { return; }
+    if (!drawn && canvas.clientWidth !== sizedWidth) { resize(); }
+    frameHeight();
+  });
+
+  resize();
+  send("streamlit:componentReady", { apiVersion: 1 });
+  frameHeight();
+})();
+</script>
+</body></html>
+"""
+
+
+def _declare_signature_pad():
+    """İmza pəncərəsi: HTML müvəqqəti qovluğa yazılır və Streamlit komponenti kimi qeydiyyatdan keçir."""
+    folder = Path(tempfile.gettempdir()) / "muraciet_imza_pad"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "index.html").write_text(SIGNATURE_PAD_HTML, encoding="utf-8")
+    return components.declare_component("muraciet_imza_pad", path=str(folder))
+
+
+signature_pad = _declare_signature_pad()
+
+
+def _decode_signature(value):
+    """Brauzerdən gələn PNG (data URL) → bayt. Yanlış dəyər olarsa None."""
+    if not isinstance(value, str) or "," not in value:
+        return None
+    try:
+        png = base64.b64decode(value.split(",", 1)[1])
+    except (ValueError, TypeError):
+        return None
+    return png if png[:8] == b"\x89PNG\r\n\x1a\n" else None
+
+
+def _student_conflict(student, records):
+    """Təzə məlumatla yoxlayır: eyni fənn artıq müraciət olunubsa və ya 25% limiti dolubsa, boş olmayan mətn qaytarır."""
+    fresh = [x for x in db.list_applications(fin=student["fin"]) if x["status"] != STATUS_CANCELLED]
+    taken = {(x["subject"], x["semester"]) for x in fresh}
+    if any((r["subject"], r["semester"]) in taken for r in records):
+        return "Seçdiyiniz fənlərdən biri üçün artıq müraciət var (25% və ya Gəlmədi). Qaralamanı ləğv edib yenidən seçin."
+    remaining = max(MAX_SUBJECTS - sum(1 for x in fresh if app_kind(x) == KIND_25), 0)
+    if app_kind(records[0]) == KIND_25 and len(records) > remaining:
+        return (f"25% müraciətində ən çox {remaining} fənn seçə bilərsiniz (kreditin cəmindən asılı deyil). "
+                "Qaralamanı ləğv edib yenidən seçin.")
+    return ""
+
+
+def finish_student_draft(student, draft, signature):
+    """İmzalı ərizəni Drive-a yükləyir (ərizə və qəbz eyni anda), sonra müraciətləri Sheet-ə yazır.
+    Qaytarır: boş mətn — uğurlu; boş olmayan mətn — qəbul olunmayan səbəb."""
+    records = draft["records"]
+    problem = _student_conflict(student, records)
+    if problem:
+        return problem
+    signed_at = datetime.now(BAKU).strftime("%d.%m.%Y %H:%M:%S")
+    doc_bytes = build_application_docx(records, signature=signature)
+    doc_name = application_file_name(records)
+    receipt_bytes = draft["receipt"]
+    receipt_link = ""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        doc_job = pool.submit(db.upload_application_doc, doc_bytes, doc_name)
+        receipt_job = pool.submit(db.upload_receipt, receipt_bytes, draft["receipt_name"]) if receipt_bytes else None
+        link = doc_job.result()
+        if receipt_job is not None:
+            receipt_link = receipt_job.result()
+    for record in records:
+        record["application_link"] = link
+        record["signed_at"] = signed_at
+    db.create_applications(records, receipt_link=receipt_link)
+    return ""
+
+
+def draft_panel(student):
+    """Tələbə müraciət edəndən sonra: ilkin qaralama, 'Ərizəni imzala' düyməsi və imza çəkmə sahəsi."""
+    draft = st.session_state["draft"]
+    st.markdown('<div class="section">İlkin ərizə qaralaması</div>', unsafe_allow_html=True)
+    st.info("Ərizə hələ qəbul edilməyib. Qaralamaya baxın, sonra **Ərizəni imzala** basıb imzanızı çəkin. "
+            "İmzalandıqdan sonra müraciətiniz qəbul olunur.")
+    st.markdown(application_preview_html(draft["doc"]), unsafe_allow_html=True)
+    if st.button("✍️ Ərizəni imzala", key="draft_sign", type="primary"):
+        draft["signing"] = True
+    if draft["signing"]:
+        st.write("İmzanızı aşağıdakı sahəyə çəkin, sonra **İmzanı təsdiqlə** basın.")
+        png = _decode_signature(signature_pad(key=f"draft_pad_{draft['id']}", default=None))
+        if png is not None:
+            digest = hashlib.sha256(png).hexdigest()
+            if draft["done"] != digest:
+                draft["done"] = digest
+                try:
+                    problem = finish_student_draft(student, draft, png)
+                except Exception as e:
+                    st.error("Müraciət qəbul olunmadı. Səbəb:")
+                    st.code(f"{type(e).__name__}: {str(e)[:800]}")
+                    return
+                if problem:
+                    st.error(problem)
+                    return
+                st.session_state.pop("draft", None)
+                st.session_state["celebrate"] = True
+                st.rerun()
+                return
+    if st.button("Qaralamanı ləğv et", key="draft_cancel"):
+        st.session_state.pop("draft", None)
+        st.rerun()
 
 
 def application_doc_preview(items, key):
@@ -2342,6 +2643,9 @@ def student_documents(fin):
             else:
                 st.caption("Qəbz yüklənməyib.")
             application_doc_preview(items, key)
+            signed = next((x["signed_at"] for x in items if x.get("signed_at")), "")
+            if signed:
+                st.caption(f"✅ Ərizə imzalanıb və qəbul edilib ({signed})")
 
 
 def application_panels(student_fin, apps):
