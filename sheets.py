@@ -363,6 +363,11 @@ def _upload_receipt(data, name, mime=None):
     return result["link"]
 
 
+def upload_receipt(data, name):
+    """Qəbzi Drive-a yükləyir və linkini qaytarır (müraciət yaratmadan əvvəl, paralel)."""
+    return _upload_receipt(data, name)
+
+
 APP_OPTIONAL_KEYS = ("application_link", "added_by")  # köhnə Sheet-də yoxdursa avtomatik əlavə olunur
 
 
@@ -402,7 +407,7 @@ def _set_kind_percent(ws, headers, records, response):
             pass
 
 
-def create_applications(records, receipt_bytes=None, receipt_name=None):
+def create_applications(records, receipt_bytes=None, receipt_name=None, receipt_link=None):
     """Qəbz varsa bir dəfə yükləyir, hər fənn üçün Sheet-də ayrı sətir yazır.
     Qəbz verilməyibsə (tutor boş buraxıbsa) qəbz xanası boş qalır."""
     ws = _spreadsheet().worksheet(APPLICATIONS_TAB)
@@ -411,7 +416,7 @@ def create_applications(records, receipt_bytes=None, receipt_name=None):
     for header in APP_COLS.values():
         _col_index(headers, header)
 
-    link = _upload_receipt(receipt_bytes, receipt_name) if receipt_bytes else ""
+    link = receipt_link or (_upload_receipt(receipt_bytes, receipt_name) if receipt_bytes else "")
 
     rows = []
     for record in records:
