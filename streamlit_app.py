@@ -7,9 +7,11 @@ import json
 import math
 import mimetypes
 import re
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -1094,6 +1096,43 @@ def my_applications(fin):
         st.markdown(student_app_card(a), unsafe_allow_html=True)
 
 
+STUDENT_NAV_NEW = "Yeni müraciət"
+STUDENT_NAV_MINE = "Müraciətlərim"
+CELEBRATION_HTML = """
+<div id="w" style="position:relative;height:220px;font-family:Arial,Helvetica,sans-serif;background:transparent">
+<canvas id="c" style="position:absolute;left:0;top:0;width:100%;height:100%"></canvas>
+<div style="position:absolute;left:0;right:0;top:40%;text-align:center;pointer-events:none">
+<span style="display:inline-block;font-size:24px;font-weight:700;color:#166534;background:#ffffff;padding:10px 22px;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.15)">🎉 Müraciətiniz qəbul edildi!</span>
+</div>
+</div>
+<script>
+const c = document.getElementById("c"), x = c.getContext("2d"), P = [];
+const colors = ["#f59e0b", "#10b981", "#3b82f6", "#ef4444", "#8b5cf6", "#ec4899"];
+function fit() { c.width = c.clientWidth; c.height = c.clientHeight; }
+fit(); window.addEventListener("resize", fit);
+function burst() {
+  const cx = Math.random() * c.width, cy = Math.random() * c.height * 0.6 + 20;
+  const col = colors[Math.floor(Math.random() * colors.length)];
+  for (let i = 0; i < 40; i++) {
+    const a = Math.random() * Math.PI * 2, s = Math.random() * 3 + 1;
+    P.push({x: cx, y: cy, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 60, col: col});
+  }
+}
+let n = 0; const timer = setInterval(() => { if (n++ < 8) burst(); else clearInterval(timer); }, 300);
+(function loop() {
+  x.clearRect(0, 0, c.width, c.height);
+  for (let i = P.length - 1; i >= 0; i--) {
+    const p = P[i]; p.x += p.vx; p.y += p.vy; p.vy += 0.04; p.life--;
+    x.globalAlpha = Math.max(p.life / 60, 0); x.fillStyle = p.col;
+    x.beginPath(); x.arc(p.x, p.y, 2.5, 0, Math.PI * 2); x.fill();
+    if (p.life <= 0) P.splice(i, 1);
+  }
+  x.globalAlpha = 1; requestAnimationFrame(loop);
+})();
+</script>
+"""
+
+
 def student_page(fin):
     student = db.get_student(fin)
     if student is None:
@@ -1108,16 +1147,26 @@ def student_page(fin):
         f"{student['specialty']} · Kurs: {student['course']} · Qrup: {student['group']}",
     )
 
+    if st.session_state.pop("celebrate", False):
+        # Göndərişdən sonra qısa təbrik (3 saniyə), sonra avtomatik "Müraciətlərim" açılır
+        components.html(CELEBRATION_HTML, height=230)
+        time.sleep(3)
+        st.session_state["student_nav"] = STUDENT_NAV_MINE
+        st.rerun()
+
     flash = st.session_state.pop("flash", None)
     if flash:
         st.success(flash)
 
     show_flash_doc()
 
-    tab_new, tab_mine = st.tabs(["Yeni müraciət", "Müraciətlərim"])
-    with tab_new:
+    nav = st.radio(
+        "Bölmə", [STUDENT_NAV_NEW, STUDENT_NAV_MINE], horizontal=True,
+        key="student_nav", label_visibility="collapsed",
+    )
+    if nav == STUDENT_NAV_NEW:
         apply_form(student, tutor)
-    with tab_mine:
+    else:
         my_applications(fin)
         student_documents(fin)
 
@@ -1315,21 +1364,33 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         st.error("Elektron ərizə yaradılmadı, müraciət saxlanılmadı. Səbəb:")
         st.code(f"{type(e).__name__}: {str(e)[:800]}")
         return
-    try:
-        link = db.upload_application_doc(doc_bytes, application_file_name(records))
-    except Exception as e:
-        st.error("Elektron ərizə Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:")
-        st.code(f"{type(e).__name__}: {str(e)[:800]}")
-        return
+
+    # Ərizə və qəbz eyni anda yüklənir (bir-birinin ardınca yox) — göndərmə vaxtı qısalır
+    doc_name = application_file_name(records)
+    receipt_bytes = receipt.getvalue() if receipt is not None else None
+    receipt_link = ""
+    with st.spinner("Müraciət göndərilir, bir az gözləyin..."):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            doc_job = pool.submit(db.upload_application_doc, doc_bytes, doc_name)
+            receipt_job = pool.submit(db.upload_receipt, receipt_bytes, file_name) if receipt_bytes else None
+            try:
+                link = doc_job.result()
+            except Exception as e:
+                st.error("Elektron ərizə Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:")
+                st.code(f"{type(e).__name__}: {str(e)[:800]}")
+                return
+            if receipt_job is not None:
+                try:
+                    receipt_link = receipt_job.result()
+                except Exception as e:
+                    st.error("Qəbz Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:")
+                    st.code(f"{type(e).__name__}: {str(e)[:800]}")
+                    return
     for record in records:
         record["application_link"] = link
 
     try:
-        db.create_applications(
-            records,
-            receipt_bytes=receipt.getvalue() if receipt is not None else None,
-            receipt_name=file_name,
-        )
+        db.create_applications(records, receipt_link=receipt_link)
     except Exception as e:
         st.error("Müraciət saxlanılmadı. Səbəb:")
         st.code(f"{type(e).__name__}: {str(e)[:800]}")
@@ -1339,12 +1400,10 @@ def application_form(student, season, form_key, deadline, enforce_deadline, by_t
         msg = f"{student['name']} üçün {len(chosen)} fən üzrə ({kind}) müraciət yaradıldı."
         if receipt is None:
             msg += " Qəbz tutor tərəfindən yüklənmədi."
+        st.session_state["flash"] = msg
     else:
-        msg = f"{len(chosen)} fən üzrə müraciətiniz qəbul edildi."
-
-    if not by_tutor:
-        st.session_state["flash_doc"] = {"name": application_file_name(records), "data": doc_bytes}
-    st.session_state["flash"] = msg
+        st.session_state["flash_doc"] = {"name": doc_name, "data": doc_bytes}
+        st.session_state["celebrate"] = True
     st.rerun()
 
 
@@ -2086,6 +2145,14 @@ def build_application_docx(rows):
     return _write_docx(template, replacements, additions)
 
 
+def _twips_px(value):
+    """Word ölçüsü (twips, 1/1440 düym) → ekran pikseli."""
+    try:
+        return round(int(value) / 1440 * 96)
+    except (TypeError, ValueError):
+        return 0
+
+
 def application_preview_html(data):
     """Word faylını ekranda kağız kimi göstərmək üçün sadə HTML önizləməsi (Arial)."""
     root = _parse_docx_xml(_docx_part(data))
@@ -2103,8 +2170,18 @@ def application_preview_html(data):
             align = align_css.get(jc.get(WNS + "val") if jc is not None else "", "left")
             runs = [r for r in child.findall(WNS + "r") if _text_of(r).strip()]
             weight = "700" if all(_is_bold(r) for r in runs) else "400"
+            ppr = child.find(WNS + "pPr")
+            ind = ppr.find(WNS + "ind") if ppr is not None else None
+            indent = ""
+            if ind is not None:
+                left_px = _twips_px(ind.get(WNS + "left"))
+                right_px = _twips_px(ind.get(WNS + "right"))
+                indent = f"margin-left:{left_px}px;margin-right:{right_px}px;"
+            border = ""
+            if ppr is not None and ppr.find(WNS + "pBdr/" + WNS + "bottom") is not None:
+                border = "border-bottom:1px solid #111827;padding-bottom:2px;"
             parts.append(
-                f'<p style="margin:0 0 6px;text-align:{align};font-weight:{weight};'
+                f'<p style="margin:0 0 6px;text-align:{align};font-weight:{weight};{indent}{border}'
                 f'white-space:pre-wrap">{esc(text)}</p>'
             )
         elif child.tag == WNS + "tbl":
