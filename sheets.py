@@ -78,6 +78,7 @@ APP_COLS = {
     "receipt": "Ödənişin qəbzi",
     "application_link": "Ərizə",
     "added_by": "Əlavə edən",
+    "signed_at": "İmzalanma tarixi",
     "kind": "25% or Gəlmədi",
     "exam_note": "İmtahan qeydi",
 }
@@ -368,7 +369,7 @@ def upload_receipt(data, name):
     return _upload_receipt(data, name)
 
 
-APP_OPTIONAL_KEYS = ("application_link", "added_by")  # köhnə Sheet-də yoxdursa avtomatik əlavə olunur
+APP_OPTIONAL_KEYS = ("application_link", "added_by", "signed_at")  # köhnə Sheet-də yoxdursa avtomatik əlavə olunur
 
 
 def _ensure_app_headers(ws, headers):
