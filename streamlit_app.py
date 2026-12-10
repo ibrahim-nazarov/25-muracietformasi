@@ -23,6 +23,276 @@ import streamlit.components.v1 as components
 
 import sheets as db
 
+
+# ---------- Dil dəstəyi: AZ (defolt) · EN · RU ----------
+# Yalnız interfeys mətnləri tərcümə olunur. Fənn, tələbə və tyutor adları, Sheets-də saxlanılan
+# məlumat dəyərləri (Gəlmədi, Payız, Kəsildi və s.), Word/Excel sənədləri və fayl adları dəyişmir.
+# Tərcümə ekrana çıxanda aparılır: st.* çağırışları _UIProxy-dən keçir. Defolt AZ-də heç nə dəyişmir.
+
+UI_LANG_KEY = "lang"
+UI_LANG_CHOICES = (("az", "AZ"), ("en", "EN"), ("ru", "RU"))
+_PH_RE = re.compile(r"\{[^{}]+\}")
+_I18N_INDEX = {}
+_DIALOG_CACHE = {}
+_SIGNATURE_PADS = {}
+
+_UI_TEXT_FIRST = frozenset({
+    "markdown", "caption", "info", "warning", "error", "success", "header", "subheader", "title",
+    "text", "button", "download_button", "link_button", "form_submit_button", "expander", "popover",
+    "toast", "spinner", "metric", "checkbox", "toggle", "text_input", "text_area", "number_input",
+    "date_input", "selectbox", "radio", "multiselect", "file_uploader", "slider", "select_slider",
+})
+_UI_FORMAT_FUNC = frozenset({"selectbox", "radio", "multiselect"})
+_UI_BOX_FUNCS = frozenset({"columns", "tabs", "expander", "popover", "container", "form"})
+_UI_WRAPPED = _UI_TEXT_FIRST | _UI_BOX_FUNCS | frozenset({"write"})
+_UI_TEXT_KW = ("label", "help", "placeholder", "caption", "body", "text", "title")
+
+
+def ui_lang():
+    """Aktiv interfeys dili (az, en, ru). Tanınmayan və ya qeyri-müəyyən dəyər AZ sayılır."""
+    try:
+        code = st.session_state.get(UI_LANG_KEY, "az")
+    except Exception:
+        return "az"
+    return code if code in ("en", "ru") else "az"
+
+
+def _build_i18n_index(lang):
+    static, templates = {}, []
+    for az, text in I18N_TABLES[lang].items():
+        if not _PH_RE.search(az):
+            static[az] = text
+            continue
+        parts = _PH_RE.split(az)
+        pattern = re.compile("(.*?)".join(re.escape(p) for p in parts), re.S)
+        templates.append((len(az), pattern, _PH_RE.findall(az), text))
+    templates.sort(key=lambda t: -t[0])
+    alts = []
+    for key in sorted(static, key=len, reverse=True):
+        head = r"(?<!\w)" if re.match(r"\w", key[0]) else ""
+        tail = r"(?!\w)" if re.match(r"\w", key[-1]) else ""
+        alts.append(head + re.escape(key) + tail)
+    word_re = re.compile("|".join(alts)) if alts else None
+    return {"static": static, "templates": [t[1:] for t in templates], "word_re": word_re}
+
+
+def _i18n_index(lang):
+    index = _I18N_INDEX.get(lang)
+    if index is None:
+        index = _I18N_INDEX[lang] = _build_i18n_index(lang)
+    return index
+
+
+def _capture_text(index, value, depth):
+    """Şablonun yer tutucusuna düşən dəyər (məs. 'Gəlmədi', 'giriş balı'): yalnız tam uyğunluq və şablon yoxlanır."""
+    core = value.strip()
+    if not core:
+        return value
+    if core in index["static"]:
+        return value.replace(core, index["static"][core], 1)
+    if depth == 0:
+        translated = _match_template(index, value, depth + 1)
+        if translated is not None:
+            return translated
+    return value
+
+
+def _match_template(index, text, depth=0):
+    if len(text) > 4000:  # uzun mətnlərdə şablon axtarılmır (performans)
+        return None
+    for pattern, names, template in index["templates"]:
+        found = pattern.fullmatch(text)
+        if found is None:
+            continue
+        values = {}
+        for name, value in zip(names, found.groups()):
+            values.setdefault(name, _capture_text(index, value, depth))
+        return _PH_RE.sub(lambda m: values.get(m.group(0), m.group(0)), template)
+    return None
+
+
+def _tr_core(index, text, allow_sub):
+    translated = index["static"].get(text)
+    if translated is not None:
+        return translated
+    translated = _match_template(index, text)
+    if translated is not None:
+        return translated
+    if allow_sub and index["word_re"] is not None:
+        return index["word_re"].sub(lambda m: index["static"][m.group(0)], text)
+    return text
+
+
+def _tr_with(text, allow_sub):
+    if not isinstance(text, str) or not text.strip():
+        return text
+    lang = ui_lang()
+    if lang == "az" or "data-noi18n" in text:
+        return text
+    index = _i18n_index(lang)
+    whole = index["static"].get(text)  # boşluqlu şablonlar üçün əvvəl xam mətn yoxlanır
+    if whole is None:
+        whole = _match_template(index, text)
+    if whole is not None:
+        return whole
+    core = text.strip()
+    lead = text[: len(text) - len(text.lstrip())]
+    trail = text[len(text.rstrip()):]
+    return lead + _tr_core(index, core, allow_sub) + trail
+
+
+def tr(text, deep=False):
+    """Mətni aktiv dilə çevirir. Uzun HTML/JS mətnlərində daxili ifadələr yalnız deep=True ilə dəyişir."""
+    allow_sub = deep or not isinstance(text, str) or len(text) <= 3000
+    return _tr_with(text, allow_sub)
+
+
+def tr_exact(text):
+    """Yalnız tam uyğunluq (seçim etiketləri üçün): məlumat dəyərləri heç vaxt dəyişmir."""
+    return _tr_with(text, False)
+
+
+def _ui_translate(name, args, kwargs):
+    args = list(args)
+    if name == "write":
+        args = [tr(a) for a in args]
+    elif name == "tabs":
+        if args and isinstance(args[0], (list, tuple)):
+            args[0] = [tr(x) for x in args[0]]
+    elif name in _UI_TEXT_FIRST and args and isinstance(args[0], str):
+        args[0] = tr(args[0])
+    for key in _UI_TEXT_KW:
+        if isinstance(kwargs.get(key), str):
+            kwargs[key] = tr(kwargs[key])
+    if name in _UI_FORMAT_FUNC:
+        fmt = kwargs.get("format_func") or str
+        kwargs["format_func"] = lambda value, _fmt=fmt: tr_exact(_fmt(value))
+    return tuple(args), kwargs
+
+
+class _UIBox:
+    """Konteyner (sütun, tab, expander, form, popover): içindəki st çağırışları da tərcümə olunur."""
+
+    def __init__(self, box):
+        object.__setattr__(self, "_box", box)
+
+    def __enter__(self):
+        self._box.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._box.__exit__(*exc)
+
+    def __getattr__(self, name):
+        attr = getattr(self._box, name)
+        if name in _UI_WRAPPED and callable(attr):
+            return _UIFunc(attr, name)
+        return attr
+
+
+def _ui_box(obj):
+    if isinstance(obj, list):
+        return [_UIBox(x) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(_UIBox(x) for x in obj)
+    return _UIBox(obj)
+
+
+class _UIFunc:
+    """st.* funksiyasının sarğısı: mətn arqumentlərini aktiv dilə çevirir, konteynerləri sarır."""
+
+    def __init__(self, fn, name):
+        object.__setattr__(self, "_fn", fn)
+        object.__setattr__(self, "_name", name)
+
+    def __call__(self, *args, **kwargs):
+        if ui_lang() == "az":
+            return self._fn(*args, **kwargs)
+        args, kwargs = _ui_translate(self._name, args, kwargs)
+        result = self._fn(*args, **kwargs)
+        return _ui_box(result) if self._name in _UI_BOX_FUNCS else result
+
+    def __getattr__(self, name):
+        return getattr(self._fn, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._fn, name, value)
+
+
+class _UIProxy:
+    """streamlit modulunun sarğısı: mətn çağırışları tərcümə olunur, qalan hər şey olduğu kimi qalır."""
+
+    def __init__(self, real):
+        object.__setattr__(self, "_real", real)
+
+    def __getattr__(self, name):
+        attr = getattr(self._real, name)
+        if name in _UI_WRAPPED and callable(attr):
+            return _UIFunc(attr, name)
+        return attr
+
+    def __setattr__(self, name, value):
+        setattr(self._real, name, value)
+
+
+st = _UIProxy(st)
+
+
+def _build_dialog(title, body, width):
+    if width:
+        try:
+            return st.dialog(title, width=width)(body)
+        except TypeError:  # bu Streamlit versiyasında "width" parametri yoxdur
+            pass
+    return st.dialog(title)(body)
+
+
+def _make_dialog(title, body, width="large"):
+    """Dialoq: başlıq və quruluş aktiv dilə görə çağırış anında qurulur (dil dəyişəndə yenilənir)."""
+    def _open(*args, **kwargs):
+        text = tr(title)
+        key = (ui_lang(), text, width)
+        dialog = _DIALOG_CACHE.get(key)
+        if dialog is None:
+            dialog = _DIALOG_CACHE[key] = _build_dialog(text, body, width)
+        return dialog(*args, **kwargs)
+    return _open
+
+
+def _lang_css():
+    cur = ui_lang()
+    return (
+        ".st-key-lang_az button, .st-key-lang_en button, .st-key-lang_ru button {"
+        " min-height: 34px !important; padding: 2px 6px !important; border-radius: 10px !important;"
+        " font-weight: 800 !important; background: #D1FAE5 !important; color: #064E3B !important;"
+        " border: 1px solid #A7F3D0 !important; }"
+        f" .st-key-lang_{cur} button {{ background: #064E3B !important; color: #FFFFFF !important;"
+        " border-color: #064E3B !important; }"
+    )
+
+
+def _set_ui_lang(code):
+    st.session_state[UI_LANG_KEY] = code
+
+
+def lang_switch(cols):
+    """Dil seçicisi (AZ · EN · RU). Seçilmiş dil tünd yaşıl düymə kimi göstərilir."""
+    for (code, label), col in zip(UI_LANG_CHOICES, cols):
+        with col:
+            st.button(label, key=f"lang_{code}", on_click=_set_ui_lang, args=(code,), use_container_width=True)
+
+
+def apply_lang_from_query():
+    """?lang=en və ya ?lang=ru ilə açılış dili. Sessiyada dil artıq varsa URL onu dəyişmir."""
+    try:
+        if UI_LANG_KEY in st.session_state:
+            return
+        value = str(st.query_params.get("lang", "")).lower()
+    except Exception:
+        return
+    if value in ("en", "ru"):
+        st.session_state[UI_LANG_KEY] = value
+
 try:  # Excel yükləmə üçün. requirements.txt-də "openpyxl" olmalıdır.
     import openpyxl
 except ImportError:
@@ -275,13 +545,13 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
 .stButton > button, div[data-testid="stFormSubmitButton"] button { border-radius: 12px; font-weight: 700; }
 
 /* Giriş banneri (yaşıl) */
-.reg-banner { background: linear-gradient(135deg, #064E3B 0%, #16A34A 100%); padding: 40px 20px 46px 20px; border-radius: 20px; text-align: center; box-shadow: 0 15px 30px rgba(22,163,74,.25); margin-bottom: 22px; }
+.reg-banner { background: linear-gradient(135deg, #064E3B 0%, #16A34A 100%); padding: 16px 20px 30px 20px; border-radius: 18px; text-align: center; box-shadow: 0 10px 22px rgba(22,163,74,.22); margin-bottom: 12px; }
 .reg-banner > * { position: relative; z-index: 1; }
-.reg-banner-icon { font-size: 52px; margin-bottom: 10px; }
-.reg-banner-title { color: #FFFFFF !important; font-size: 28px; font-weight: 900; letter-spacing: .6px; line-height: 1.2; margin: 0 0 8px 0; font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; text-wrap: balance; }
-.reg-banner-line { border-top: 2px solid rgba(255,255,255,0.25); width: 80px; margin: 10px auto 14px auto; }
-.reg-banner-sub { color: #FBBF24 !important; font-size: 18px; font-weight: 800; margin: 0; letter-spacing: 1px; text-shadow: 0px 2px 4px rgba(0,0,0,0.2); }
-@media (max-width: 640px) { .reg-banner { padding: 25px 12px; } .reg-banner-icon { font-size: 40px; } .reg-banner-title { font-size: 20px; } }
+.reg-banner-icon { font-size: 34px; margin-bottom: 2px; }
+.reg-banner-title { color: #FFFFFF !important; font-size: 22px; font-weight: 900; letter-spacing: .6px; line-height: 1.2; margin: 0 0 4px 0; font-family: 'Manrope', 'Segoe UI', Roboto, sans-serif; text-wrap: balance; }
+.reg-banner-line { border-top: 2px solid rgba(255,255,255,0.25); width: 80px; margin: 6px auto 8px auto; }
+.reg-banner-sub { color: #FBBF24 !important; font-size: 15px; font-weight: 800; margin: 0; letter-spacing: 1px; text-shadow: 0px 2px 4px rgba(0,0,0,0.2); }
+@media (max-width: 640px) { .reg-banner { padding: 12px 12px 24px 12px; } .reg-banner-icon { font-size: 28px; } .reg-banner-title { font-size: 18px; } }
 
 /* Tyutor girişi: rəsmi sənəd görünüşü */
 .ex-paper { position: relative; background: #FFFFFF; color: #1E1B4B; border: 1px solid #C4B5FD; outline: 3px double #6D28D9; outline-offset: -9px; border-radius: 6px; padding: 30px 26px 20px 26px; margin-bottom: 18px; text-align: center; box-shadow: 0 12px 28px rgba(76,29,149,.20); font-family: 'Noto Serif', 'Playfair Display', 'DejaVu Serif', Georgia, serif; }
@@ -298,8 +568,8 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
 .info-note { background-color: #FFFFFF; border-left: 5px solid #059669; padding: 14px 18px; border-radius: 0 10px 10px 0; margin-bottom: 14px; font-size: 14.5px; line-height: 1.55; color: var(--muted); }
 .custom-divider { height: 2px; background: linear-gradient(to right, transparent, rgba(4,120,87,.35), transparent); margin: 22px 0; border-radius: 5px; }
 
-.reg-info { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
-.reg-info > div { border-radius: 16px; padding: 14px 16px; background: var(--card-bg); border: 1px solid var(--line); box-shadow: 0 8px 20px -14px rgba(6,78,59,.4); }
+.reg-info { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.reg-info > div { border-radius: 14px; padding: 8px 12px; background: var(--card-bg); border: 1px solid var(--line); box-shadow: 0 8px 20px -14px rgba(6,78,59,.4); }
 .reg-cd-title { font-weight: 800; color: var(--accent); margin: 4px 0 2px 0; }
 @media (max-width: 560px) { .reg-info { grid-template-columns: 1fr; } }
 
@@ -351,7 +621,7 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
 .step.on { background: linear-gradient(90deg, #059669, #10B981); }
 .step-labels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: .76rem; color: var(--muted); margin-top: 6px; }
 
-.notice { border-radius: 16px; padding: 16px 20px; margin-bottom: 12px; border: 1px solid var(--line); }
+.notice { border-radius: 14px; padding: 10px 14px; margin-bottom: 8px; border: 1px solid var(--line); }
 .notice-open { background: var(--card-bg); color: var(--ink); }
 .notice-closed { background: #fee2e2; border-color: #fecaca; color: #7f1d1d; }
 .notice-empty { background: #fef9c3; border-color: #fde68a; color: #713f12; }
@@ -379,7 +649,7 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
   .ex-avatar { width: 44px; height: 44px; font-size: 22px; }
   .ex-paper { padding: 22px 16px 16px 16px; }
   .ex-paper-title { font-size: 20px; letter-spacing: 2px; }
-  .reg-banner-title { font-size: 21px; letter-spacing: .4px; }
+  .reg-banner-title { font-size: 18px; letter-spacing: .4px; }
   input, textarea { font-size: 16px !important; }
   .stButton > button, .stDownloadButton > button, div[data-testid="stFormSubmitButton"] button { min-height: 46px; font-size: 16px; }
   div[data-testid="stFormSubmitButton"] button { width: 100%; }
@@ -427,6 +697,7 @@ button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover { backg
 
 
 def inject_theme():
+    st.markdown("<style>" + _lang_css() + "</style>", unsafe_allow_html=True)
     st.markdown(APP_CSS, unsafe_allow_html=True)
     if st.session_state.get("role") == "tutor":
         st.markdown(TUTOR_THEME_CSS, unsafe_allow_html=True)
@@ -994,7 +1265,7 @@ def show_login_message():
 
 
 def countdown_source(until):
-    return COUNTDOWN_TEMPLATE.replace("__TARGET__", until.replace(microsecond=0).isoformat())
+    return tr(COUNTDOWN_TEMPLATE.replace("__TARGET__", until.replace(microsecond=0).isoformat()), deep=True)
 
 
 def student_login_panel():
@@ -1039,10 +1310,11 @@ def tutor_login_panel():
 
 def login_page():
     # Tyutor girişi sol yuxarıda açılan pəncərədədir: defolt olaraq bağlıdır, klik edəndə açılır
-    left, _ = st.columns([1, 3])
+    left, _, lang_a, lang_b, lang_c = st.columns([2.2, 2.6, 0.7, 0.7, 0.7])
     with left:
         with st.popover("🔐 Tyutor girişi", use_container_width=True):
             tutor_login_panel()
+    lang_switch((lang_a, lang_b, lang_c))
 
     st.markdown(banner_html(), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.6, 1])
@@ -1153,7 +1425,7 @@ def student_page(fin):
 
     if st.session_state.pop("celebrate", False):
         # Göndərişdən sonra qısa təbrik (3 saniyə), sonra avtomatik "Müraciətlərim" açılır
-        components.html(CELEBRATION_HTML, height=230)
+        components.html(tr(CELEBRATION_HTML, deep=True), height=230)
         time.sleep(3)
         st.session_state["student_nav"] = STUDENT_NAV_MINE
         st.rerun()
@@ -1633,9 +1905,11 @@ def score_range_error(field, typed):
             "Xahiş edirik, balı müvafiq qaydalara uyğun olaraq yenidən daxil edəsiniz.")
 
 
-@st.dialog("⚠️ Xəbərdarlıq")
-def score_notice_dialog(message):
+def _score_notice_body(message):
     st.markdown(message)
+
+
+score_notice_dialog = _make_dialog("⚠️ Xəbərdarlıq", _score_notice_body, width=None)
 
 
 NOTICE_CSS = """<style>
@@ -1975,7 +2249,7 @@ button:hover { background: #f3f4f6; }
 def receipt_viewer_html(data, mime):
     """Şəkil qəbzi üçün baxış: +/− düymələri, təkərlə və barmaqla yaxınlaşdırma, sürüşdürmə, sığdırma."""
     src = f"data:{escape(mime, quote=True)};base64,{base64.b64encode(data).decode('ascii')}"
-    return RECEIPT_VIEWER_HTML.replace("__SRC__", src).replace("__HEIGHT__", "520")
+    return tr(RECEIPT_VIEWER_HTML, deep=True).replace("__SRC__", src).replace("__HEIGHT__", "520")
 
 
 def receipt_panel(link, key, docs=False):
@@ -2559,7 +2833,7 @@ def application_preview_html(data):
     )
     # A4 şaquli vərəq: en 210 mm, şablonun kənar boşluqları; qeyd vərəqin ən altında
     return (
-        '<div style="background:#ffffff;color:#111827;box-sizing:border-box;width:100%;max-width:210mm;'
+        '<div data-noi18n="1" style="background:#ffffff;color:#111827;box-sizing:border-box;width:100%;max-width:210mm;'
         'min-height:297mm;margin:0 auto;padding:52px 44px 40px;border:1px solid #d1d5db;'
         'box-shadow:0 1px 4px rgba(0,0,0,.12);display:flex;flex-direction:column;'
         "font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5\">"
@@ -2604,13 +2878,6 @@ def _application_doc_body(data, note, file_name):
 
 def _receipt_dialog_body(receipt, key):
     receipt_panel(receipt, key=key)
-
-
-def _make_dialog(title, body):
-    try:
-        return st.dialog(title, width="large")(body)
-    except TypeError:  # bu Streamlit versiyasında "width" parametri yoxdur
-        return st.dialog(title)(body)
 
 
 application_doc_dialog = _make_dialog("📄 Elektron ərizə", _application_doc_body)
@@ -2753,15 +3020,21 @@ button.primary { background: #166534; border-color: #166534; color: #ffffff; }
 """
 
 
-def _declare_signature_pad():
-    """İmza pəncərəsi: HTML müvəqqəti qovluğa yazılır və Streamlit komponenti kimi qeydiyyatdan keçir."""
-    folder = Path(tempfile.gettempdir()) / "muraciet_imza_pad"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "index.html").write_text(SIGNATURE_PAD_HTML, encoding="utf-8")
-    return components.declare_component("muraciet_imza_pad", path=str(folder))
+def _signature_pad_component():
+    """İmza pəncərəsi: hər dil üçün HTML müvəqqəti qovluğa yazılır və ayrı Streamlit komponenti kimi qeydiyyatdan keçir."""
+    lang = ui_lang()
+    if lang not in _SIGNATURE_PADS:
+        name = f"muraciet_imza_pad_{lang}"
+        folder = Path(tempfile.gettempdir()) / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "index.html").write_text(tr(SIGNATURE_PAD_HTML, deep=True), encoding="utf-8")
+        _SIGNATURE_PADS[lang] = components.declare_component(name, path=str(folder))
+    return _SIGNATURE_PADS[lang]
 
 
-signature_pad = _declare_signature_pad()
+def signature_pad(key, default=None):
+    """İmza sahəsi: aktiv dilin komponentini çağırır."""
+    return _signature_pad_component()(key=key, default=default)
 
 
 def _decode_signature(value):
@@ -3595,7 +3868,510 @@ APPLICATION_TEMPLATE_B64 = (
 )
 
 
+# Tərcümə cədvəli: açar — AZ mətni (dəyişmədən, mənbə kodundakı kimi); dəyər — EN və ya RU.
+# Yer tutucular ({...}) EN və RU-da eyni adla qalır. Fənn və tələbə adları bura daxil deyil.
+I18N_TABLES = {
+    "en": {
+        '25% imtahanına qeydiyyat': '25% Exam Registration',
+        'Gəlmədi': 'Absent',
+        'Müraciətiniz qəbul edildi': 'Your application has been received',
+        'Müraciətinizə baxılır': 'Your application is under review',
+        'Müraciətiniz təsdiq edildi': 'Your application has been approved',
+        'Müraciətiniz ləğv edildi': 'Your application has been cancelled',
+        'Müraciət qəbul edildi': 'Application received',
+        'Müraciətə baxılır': 'Under review',
+        'Müraciət təsdiq edildi': 'Application approved',
+        'Müraciət ləğv edildi': 'Application cancelled',
+        'Qəbul': 'Received',
+        'Baxılır': 'Under review',
+        'Təsdiq': 'Approved',
+        'Payız': 'Autumn',
+        'Yaz': 'Spring',
+        'Seçilməyib': 'Not selected',
+        'Müraciətlərinizi və statusunuzu izləmək üçün <b>FİN kodunuzu</b> böyük hərflərlə yazın. <b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. Qeydiyyatdan keçməmisinizsə, <a href="': 'To track your applications and status, enter your <b>FIN code</b> in capital letters. If you registered on the <b>reference portal</b>, enter the <b>password</b> you set there. If you have not registered, set a password on the <a href="',
+        '" target="_blank">arayış saytında</a> şifrə təyin edin və sonra bu səhifəyə qayıdıb yenidən daxil olun.': '" target="_blank">reference website</a> and then come back to this page and log in again.',
+        '<div class="tyu-hi">✿ XOŞ GƏLMİSİNİZ ✿</div>': '<div class="tyu-hi">✿ WELCOME ✿</div>',
+        '<div class="tyu-sub">Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri</div>': '<div class="tyu-sub">Students by group, applications and payment receipts</div>',
+        '<div class="tyu-pill">🌿 Tyutor paneli</div>': '<div class="tyu-pill">🌿 Tutor panel</div>',
+        '<span class="pill pill-ok">{counts[\'ok\']} təsdiq</span>': '<span class="pill pill-ok">{counts[\'ok\']} approved</span>',
+        '<span class="pill pill-wait">{counts[\'wait\']} gözləmə</span>': '<span class="pill pill-wait">{counts[\'wait\']} pending</span>',
+        '<span class="pill pill-bad">{counts[\'bad\']} ləğv</span>': '<span class="pill pill-bad">{counts[\'bad\']} cancelled</span>',
+        '<span class="pill pill-neutral">Müraciət yoxdur</span>': '<span class="pill pill-neutral">No applications</span>',
+        'Kəsildi': 'Below 17',
+        '1 bal bağışlanma': '1 point grace',
+        'Keçdi': 'Passed',
+        'Gəlmədi və ya i/q pozub üçün yuxarıdakı seçimdən istifadə edin.': 'For Absent or academic misconduct, use the option above.',
+        'İmtahan balını rəqəm kimi yazın (məsələn 72 və ya 72,5).': 'Enter the exam score as a number (for example 72 or 72.5).',
+        '<div class="reg-info"><div><div class="lbl">Açıq semestr</div><div class="val">{esc(semester)}</div></div><div><div class="lbl">Son tarix</div><div class="val">{esc(until)}</div></div></div>': '<div class="reg-info"><div><div class="lbl">Open semester</div><div class="val">{esc(semester)}</div></div><div><div class="lbl">Deadline</div><div class="val">{esc(until)}</div></div></div>',
+        '<div class="reg-banner"><div class="reg-banner-icon">🎓</div><div class="reg-banner-title">25% İMTAHANINA QEYDİYYAT</div><div class="reg-banner-line"></div><div class="reg-banner-sub">Müraciət portalı</div></div>': '<div class="reg-banner"><div class="reg-banner-icon">🎓</div><div class="reg-banner-title">25% EXAM REGISTRATION</div><div class="reg-banner-line"></div><div class="reg-banner-sub">Application portal</div></div>',
+        '<div class="ex-paper"><div class="ex-paper-org">25% İMTAHANINA QEYDİYYAT</div><div class="ex-paper-fac">MÜRACİƏT PORTALI</div><div class="ex-paper-seal">🎓</div><div class="ex-paper-title">SİSTEMƏ GİRİŞ</div><div class="ex-paper-kind">TYUTOR</div><div class="ex-paper-rule"></div><div class="ex-paper-greet">{esc(greet)}</div><div class="ex-paper-sub">{esc(sub)}</div><div class="ex-paper-meta"><span>Sənəd № {doc_no}</span><span>{esc(role_label)}</span><span>Tarix: {now}</span></div></div>': '<div class="ex-paper"><div class="ex-paper-org">25% EXAM REGISTRATION</div><div class="ex-paper-fac">APPLICATION PORTAL</div><div class="ex-paper-seal">🎓</div><div class="ex-paper-title">LOG IN</div><div class="ex-paper-kind">TUTOR</div><div class="ex-paper-rule"></div><div class="ex-paper-greet">{esc(greet)}</div><div class="ex-paper-sub">{esc(sub)}</div><div class="ex-paper-meta"><span>Document № {doc_no}</span><span>{esc(role_label)}</span><span>Date: {now}</span></div></div>',
+        '👁️ Şifrəni göstər': '👁️ Show password',
+        'Şifrə': 'Password',
+        'Tyutor kodu': 'Tutor code',
+        '<div class="notice notice-open"><div class="card-title">🔐 Siz ilk öncə qeydiyyatdan keçməlisiniz</div><div class="card-meta">Bu FİN kodu üçün şifrə hələ təyin olunmayıb. Aşağıdakı keçid vasitəsilə qeydiyyat səhifəsinə keçin və şifrənizi təyin edin.</div></div>': '<div class="notice notice-open"><div class="card-title">🔐 You must register first</div><div class="card-meta">No password has been set for this FIN code yet. Use the link below to go to the registration page and set your password.</div></div>',
+        '🔗 Qeydiyyat səhifəsinə keç': '🔗 Go to the registration page',
+        'Şifrənizi təyin etdikdən sonra bu səhifəyə qayıdın və yeni şifrənizlə daxil olun.': 'After setting your password, return to this page and log in with your new password.',
+        '⚠️ Zəhmət olmasa, FİN kodunuzu daxil edin.': '⚠️ Please enter your FIN code.',
+        '❌ FİN kod və ya şifrə yanlışdır.': '❌ Incorrect FIN code or password.',
+        'Müraciət tarixi təyin edilməyib': 'Application deadline not set',
+        'Tyutorunuz hələ müraciət bitmə tarixi qoymayıb.': 'Your tutor has not set an application deadline yet.',
+        'Müraciət qəbulu dayandırılmışdır': 'Applications are closed',
+        "Bitmə tarixi: {fmt_dt(status['until'])}": "Deadline: {fmt_dt(status['until'])}",
+        '<div class="reg-cd-title">Müraciət bitməsinə qalan vaxt</div>': '<div class="reg-cd-title">Time left until the deadline</div>',
+        'FİN kodu': 'FIN code',
+        'FİN kodunuzu yazın': 'Enter your FIN code',
+        'Şifrənizi yazın': 'Enter your password',
+        'Tyutor girişi': 'Tutor login',
+        'Tyutor kodunuzu daxil edin': 'Enter your tutor code',
+        'Giriş səhifəsi': 'Login page',
+        '❌ Tyutor kodu yanlışdır!': '❌ Incorrect tutor code!',
+        '🔐 Tyutor girişi': '🔐 Tutor login',
+        'Tyutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil.': 'Your tutor has not set an application deadline yet. Applications are not possible right now.',
+        'Müraciət tarixi bitmişdir.': 'The application deadline has passed.',
+        'Tyutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil.': 'Your tutor has not chosen an open semester yet. Applications are not possible right now.',
+        'Aktiv müraciət': 'Active applications',
+        'Qalan müraciət hüququ': 'Remaining application quota',
+        'Təsdiqlənmiş': 'Approved',
+        'Hələ müraciətiniz yoxdur.': 'You have no applications yet.',
+        'Yeni müraciət': 'New application',
+        'Müraciətlərim': 'My applications',
+        'Tələbə məlumatı tapılmadı.': 'Student data not found.',
+        'Tələbə paneli': 'Student panel',
+        "{student['specialty']} · Kurs: {student['course']} · Qrup: {student['group']}": "{student['specialty']} · Course: {student['course']} · Group: {student['group']}",
+        'Bölmə': 'Section',
+        'Gəlmədi — fənn sayına limit yoxdur. Fənlər açıq semestrə aiddir.': 'Absent — there is no limit on the number of subjects. Subjects belong to the open semester.',
+        'Aktiv 25% müraciətlərinin limiti ({MAX_SUBJECTS} fən) dolub. Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir.': 'The active 25% application limit ({MAX_SUBJECTS} subjects) is full. To make a new application, one of the existing applications must be cancelled.',
+        'Bu ixtisas üçün {season_label(season)} semestrində müraciət edilə biləcək fənn yoxdur.': 'There are no subjects available for application in the {season_label(season)} semester for this specialty.',
+        '<span class="pill pill-neutral">Tyutor tərəfindən · tarix məhdudiyyəti yoxdur</span>': '<span class="pill pill-neutral">Added by tutor · no date restriction</span>',
+        'Ödənişin qəbzi (mütləq)': 'Payment receipt (required)',
+        'Tyutor 25% müraciətinə ödənişin qəbzini mütləq əlavə edir.': 'The tutor must attach the payment receipt for a 25% application.',
+        '<span class="pill pill-ok">Müraciət açıqdır</span>': '<span class="pill pill-ok">Applications open</span>',
+        'Ödənişin qəbzi (PDF, JPG və ya PNG)': 'Payment receipt (PDF, JPG or PNG)',
+        'Seçdiyiniz bütün fənnlər üçün bir qəbz yükləyin.': 'Upload one receipt for all the subjects you selected.',
+        'Müvafiq sənəd (mütləq)': 'Relevant document (required)',
+        'Gəlmədi müraciətinə müvafiq sənədi (ərizə, arayış və s.) mütləq əlavə edin.': 'You must attach the relevant document (application, certificate, etc.) to an Absent application.',
+        '<span class="pill pill-received">Qalan hüquq: {remaining_25} fən</span>': '<span class="pill pill-received">Remaining quota: {remaining_25} subjects</span>',
+        '<span class="pill pill-receipt">Açıq semestr: {esc(season_label(season))}</span> {quota} {tail}': '<span class="pill pill-receipt">Open semester: {esc(season_label(season))}</span> {quota} {tail}',
+        '**25% müraciəti:** kreditin cəmindən asılı olmayaraq ən çox **{MAX_SUBJECTS} fən** seçilə bilər. Qalan hüquq: **{remaining_25} fən**. Ən azı 1 fənn seçilməlidir; ikinci fənn istəyə bağlıdır.': '**25% application:** regardless of the total credits, you can select at most **{MAX_SUBJECTS} subjects**. Remaining quota: **{remaining_25} subjects**. At least 1 subject must be selected; the second subject is optional.',
+        'Gəlmədi növündə fənnlərin sayına limit yoxdur. Neçə fənn olduğunu seçin; hər fənn ayrı siyahıdan seçilir.': 'For Absent there is no limit on the number of subjects. Choose how many subjects; each subject is selected from a separate list.',
+        'Neçə fənn üçün Gəlmədi?': 'How many subjects for Absent?',
+        'Artıq müraciət etdiyiniz fənlər siyahıda göstərilmir. Eyni fənn həm 25%, həm də Gəlmədi üçün seçilə bilməz.': 'Subjects you have already applied for are not shown in the list. The same subject cannot be selected for both 25% and Absent.',
+        '1-ci fənn (məcburi)': '1st subject (required)',
+        'Fənn seçin': 'Select a subject',
+        '2-ci fənn (istəyə bağlı)': '2nd subject (optional)',
+        'Yalnız bir fənn istəyirsinizsə boş buraxın': 'Leave empty if you want only one subject',
+        "{i + 1}-ci fənn ({'məcburi' if i == 0 else 'istəyə bağlı'})": "Subject {i + 1} ({'məcburi' if i == 0 else 'istəyə bağlı'})",
+        'məcburi': 'required',
+        'istəyə bağlı': 'optional',
+        'Bu fənni seçmək istəmirsinizsə boş buraxın': 'Leave empty if you do not want to select this subject',
+        'Müraciət et': 'Submit application',
+        '1-ci fənni seçin.': 'Select the 1st subject.',
+        'Ən azı bir fənn seçin.': 'Select at least one subject.',
+        'Eyni fənni iki dəfə seçmək olmaz.': 'You cannot select the same subject twice.',
+        'Seçdiyiniz fənlərdən biri üçün artıq müraciət var (25% və ya Gəlmədi). Eyni fənn yenidən seçilə bilməz.': 'There is already an application for one of the subjects you selected (25% or Absent). The same subject cannot be selected again.',
+        'Aktiv 25% müraciətlərinin limiti dolub. Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir.': 'The active 25% application limit is full. To make a new application, one of the existing applications must be cancelled.',
+        '25% müraciətində ən çox {fresh_remaining_25} fənn seçə bilərsiniz (kreditin cəmindən asılı deyil).': 'In a 25% application you can select at most {fresh_remaining_25} subject(s) (regardless of total credits).',
+        'Müvafiq sənədi yükləyin.': 'Upload the relevant document.',
+        'Ödənişin qəbzini yükləyin.': 'Upload the payment receipt.',
+        'Qəbzi yükləyin.': 'Upload the receipt.',
+        'Fayl {MAX_RECEIPT_MB} MB-dan böyük ola bilməz.': 'The file cannot be larger than {MAX_RECEIPT_MB} MB.',
+        'Ərizə qaralaması yaradılmadı. Səbəb:': 'The application draft was not created. Reason:',
+        'Elektron ərizə yaradılmadı, müraciət saxlanılmadı. Səbəb:': 'The electronic application was not created and the request was not saved. Reason:',
+        'Müraciət göndərilir, bir az gözləyin...': 'Submitting your application, please wait...',
+        'Elektron ərizə Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:': 'The electronic application was not uploaded to Drive and the request was not saved. Reason:',
+        'Qəbz Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:': 'The receipt was not uploaded to Drive and the request was not saved. Reason:',
+        'Müraciət saxlanılmadı. Səbəb:': 'The request was not saved. Reason:',
+        "{student['name']} üçün {len(chosen)} fən üzrə ({kind}) müraciət yaradıldı.": "Created {len(chosen)} ({kind}) application(s) for {student['name']}.",
+        ' Qəbz tutor tərəfindən yüklənmədi.': ' The receipt was not uploaded by the tutor.',
+        '<span class="pill pill-bad">Format tanınmadı</span>': '<span class="pill pill-bad">Format not recognised</span>',
+        '<span class="pill pill-ok">Açıqdır</span>': '<span class="pill pill-ok">Open</span>',
+        '<span class="pill pill-neutral">Təyin edilməyib</span>': '<span class="pill pill-neutral">Not set</span>',
+        '<div class="card"><div class="lbl">Açıq semestr</div><div class="val">{esc(season)}</div>{season_pill}</div>': '<div class="card"><div class="lbl">Open semester</div><div class="val">{esc(season)}</div>{season_pill}</div>',
+        '<div class="card"><div class="lbl">Müraciət bitmə tarixi</div><div class="val">{esc(deadline_value)}</div>{dl_pill}</div>': '<div class="card"><div class="lbl">Application deadline</div><div class="val">{esc(deadline_value)}</div>{dl_pill}</div>',
+        "Semestr və bitmə tarixi Google Sheet-in 'Tutorlar' cədvəlindən oxunur. Dəyişiklik üçün həmin cədvəli redaktə edin.": "The semester and deadline are read from the 'Tutors' sheet of the Google Sheet. To change them, edit that sheet.",
+        "Açıq semestr təyin edilməyib. Tutorlar cədvəlində 'Semestr' xanasını doldurun.": "The open semester is not set. Fill in the 'Semester' cell in the 'Tutors' sheet.",
+        "{student['name']} üçün müraciət yaradırsınız. Fənlər açıq semestrə və tələbənin ixtisasına görə göstərilir. 25% növündə maksimum 2 fən, Gəlmədi növündə limit yoxdur.": "You are creating an application for {student['name']}. Subjects are shown according to the open semester and the student's specialty. For the 25% type, at most 2 subjects; for the Absent type, there is no limit.",
+        '<span class="pill pill-ok">Parol təyin edilib</span>': '<span class="pill pill-ok">Password set</span>',
+        '<span class="pill pill-neutral">Parol hələ təyin edilməyib</span>': '<span class="pill pill-neutral">Password not yet set</span>',
+        '<div class="card"><div class="head"><div><div class="card-title">Parol idarəsi</div><div class="card-meta">Parolu sıfırladıqda tələbə növbəti girişdə qeydiyyat keçidinə yönləndiriləcək və orada yeni şifrə təyin edəcək.</div><div class="card-meta">Yeni şifrəni siz görmürsünüz.</div></div>{pill}</div></div>': '<div class="card"><div class="head"><div><div class="card-title">Password management</div><div class="card-meta">When you reset the password, the student will be redirected to the registration page at the next login, where they will set a new password.</div><div class="card-meta">You will not see the new password.</div></div>{pill}</div></div>',
+        'Parol artıq sıfırlanıb və ya hələ təyin edilməyib. Sıfırlamağa ehtiyac yoxdur.': 'The password has already been reset or is not set yet. No reset is needed.',
+        'Parolu sıfırla': 'Reset password',
+        "{student['name']} üçün mövcud parol silinəcək. Əminsinizmi?": "The current password for {student['name']} will be deleted. Are you sure?",
+        'Bəli, parolu sıfırla': 'Yes, reset the password',
+        'Parol sıfırlanmadı. Səbəb:': 'The password was not reset. Reason:',
+        "{student['name']} üçün parol sıfırlandı. Tələbə qeydiyyat səhifəsindən yeni şifrə təyin etməlidir.": "The password for {student['name']} has been reset. The student must set a new password on the registration page.",
+        '<span class="pill pill-receipt">📎 Sənəd {n}</span>': '<span class="pill pill-receipt">📎 Document {n}</span>',
+        '<span class="pill pill-neutral">Sənəd yoxdur</span>': '<span class="pill pill-neutral">No document</span>',
+        '<span class="pill pill-receipt">🧾 Qəbz {n}</span>': '<span class="pill pill-receipt">🧾 Receipt {n}</span>',
+        '<span class="pill pill-neutral">Qəbz yoxdur</span>': '<span class="pill pill-neutral">No receipt</span>',
+        '<div class="head"><div><div class="card-title">Ödəniş {n} · {len(items)} fən</div><div class="card-meta">Müraciət tarixi: {esc(date_text)}</div></div><div class="pills">{kind_pill(app_kind(items[0]))}{tag}</div></div><div class="pills left">{counts_html(items)}</div>': '<div class="head"><div><div class="card-title">Payment {n} · {len(items)} subjects</div><div class="card-meta">Application date: {esc(date_text)}</div></div><div class="pills">{kind_pill(app_kind(items[0]))}{tag}</div></div><div class="pills left">{counts_html(items)}</div>',
+        '<div class="card k-{kind}"><div class="head"><div><div class="card-title">Hazırkı vəziyyət</div><div class="card-meta">Nəticə: <b>{esc(app[\'result\']) or \'—\'}</b></div><div class="card-meta">Qeydiyyat: {esc(app[\'date\'])}</div><div class="card-meta">İmtahan qeydi: <b>{esc(app.get(\'exam_note\')) or \'—\'}</b></div></div>{status_badge(app[\'status\'])}</div></div>': '<div class="card k-{kind}"><div class="head"><div><div class="card-title">Current status</div><div class="card-meta">Result: <b>{esc(app[\'result\']) or \'—\'}</b></div><div class="card-meta">Registration: {esc(app[\'date\'])}</div><div class="card-meta">Exam note: <b>{esc(app.get(\'exam_note\')) or \'—\'}</b></div></div>{status_badge(app[\'status\'])}</div></div>',
+        'Hörmətli {tutor}, ': 'Dear {tutor}, ',
+        '{greet}universitetin müəyyən edilmiş qaydalarına əsasən, {field} maksimum {MAX_SCORE} ola bilər. {MAX_SCORE} baldan yuxarı nəticənin daxil edilməsinə icazə verilmir. Tərəfinizdən {typed} bal qeyd edildiyi üçün həmin nəticə sistemdə saxlanılmamışdır. Xahiş edirik, balı müvafiq qaydalara uyğun olaraq yenidən daxil edəsiniz.': '{greet}according to the rules set by the university, {field} can be at most {MAX_SCORE}. A score above {MAX_SCORE} points cannot be entered. Because you entered {typed} points, that result was not saved in the system. Please enter the score again in accordance with the rules.',
+        '⚠️ Xəbərdarlıq': '⚠️ Warning',
+        'Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).': 'Enter the entry score as a number (for example 72 or 72.5).',
+        'giriş balı': 'entry score',
+        'imtahan balı': 'exam score',
+        'Bu statusa keçid mümkün deyil.': 'Changing to this status is not possible.',
+        'Elektron ərizə Drive-a yüklənmədi, müraciət təsdiqlənmədi. Səbəb: {type(e).__name__}: {str(e)[:300]}': 'The electronic application was not uploaded to Drive and the application was not approved. Reason: {type(e).__name__}: {str(e)[:300]}',
+        'Giriş balı': 'Entry score',
+        '0–{MAX_SCORE} arası rəqəm yazın. Yazıb Enter basın və ya başqa xanaya keçin.': 'Enter a number between 0 and {MAX_SCORE}. Type it and press Enter or move to another field.',
+        'İmtahanda topladığı bal': 'Score earned in the exam',
+        '0–{MAX_SCORE} arası rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.': 'Enter a number between 0 and {MAX_SCORE}. If Absent or academic misconduct is selected below, this field stays empty.',
+        'Xüsusi hal (imtahan)': 'Special case (exam)',
+        'Yalnız biri seçilə bilər. İmtahan balı yazılıbsa bu seçim bağlanır.': 'Only one can be selected. If an exam score is entered, this option is locked.',
+        'Giriş və imtahan balı yalnız təsdiqlənmiş müraciətdə yazılır.': 'Entry and exam scores are recorded only for an approved application.',
+        'Gəlmədi və ya i/q pozub yalnız biri seçilə bilər. Seçilibsə imtahan balı bağlanır; imtahan balı yazılıbsa bu seçim bağlanır.': 'Only one of Absent or academic misconduct can be selected. If one is selected, the exam score is locked; if an exam score is entered, this option is locked.',
+        "Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}": "Result (automatic): {res_now or '—'}   ·   Exam note: {note_now or '—'}",
+        'Müraciətin statusu': 'Application status',
+        'Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur.': 'The status changes only forward. The change is applied immediately.',
+        'Bu müraciətin statusu artıq son vəziyyətdədir və dəyişdirilə bilməz.': 'The status of this application is already final and cannot be changed.',
+        'Dəyişikliklər avtomatik yadda saxlanılır. Statusu geri qaytarmaq mümkün deyil.': 'Changes are saved automatically. The status cannot be reverted.',
+        'Müvafiq sənəd': 'Relevant document',
+        'Ödəniş qəbzi': 'Payment receipt',
+        ' açılmadı. Drive icazələrini yoxlayın.': ' could not be opened. Check the Drive permissions.',
+        'Sənəd': 'Document',
+        'Qəbz': 'Receipt',
+        'Bu fayl brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.': 'This file cannot be previewed in the browser. Use the button below to download and view it.',
+        'Sənədi yüklə': 'Download document',
+        'Qəbzi yüklə': 'Download receipt',
+        'Məlumat tapılmadı': 'No information found',
+        'Tyutor': 'Tutor',
+        'Tyutor tərəfindən manual olaraq əlavə edilib.': 'Added manually by the tutor.',
+        'Tələbə': 'Student',
+        'Tələbə özü müraciət edibdir.': 'The student applied on their own.',
+        'Ərizə hələ təsdiqlənməyib. Aşağıdakı önizləmə cari məlumatlardan hazırlanıb; tyutor təsdiqləyəndə Drive-a yüklənəcək.': 'The application is not approved yet. The preview below is prepared from the current data; it will be uploaded to Drive when the tutor approves it.',
+        'Ərizəni yüklə': 'Download application',
+        '📄 Elektron ərizə': '📄 Electronic application',
+        '🧾 Ödəniş qəbzi': '🧾 Payment receipt',
+        '📎 Müvafiq sənəd': '📎 Relevant document',
+        'Elektron ərizə açılmadı. Səbəb: {type(e).__name__}: {str(e)[:300]}': 'The electronic application could not be opened. Reason: {type(e).__name__}: {str(e)[:300]}',
+        'Seçdiyiniz fənlərdən biri üçün artıq müraciət var (25% və ya Gəlmədi). Qaralamanı ləğv edib yenidən seçin.': 'There is already an application for one of the subjects you selected (25% or Absent). Cancel the draft and select again.',
+        '25% müraciətində ən çox {remaining} fənn seçə bilərsiniz (kreditin cəmindən asılı deyil). Qaralamanı ləğv edib yenidən seçin.': 'In a 25% application you can select at most {remaining} subject(s) (regardless of total credits). Cancel the draft and select again.',
+        '<div class="section">İlkin ərizə qaralaması</div>': '<div class="section">Preliminary application draft</div>',
+        'Ərizə hələ qəbul edilməyib. Qaralamaya baxın, sonra **Ərizəni imzala** basıb imzanızı çəkin. İmzalandıqdan sonra müraciətiniz qəbul olunur.': 'The application has not been accepted yet. Review the draft, then press **Sign the application** and draw your signature. The application is accepted after signing.',
+        '✍️ Ərizəni imzala': '✍️ Sign the application',
+        'İmzanızı aşağıdakı sahəyə çəkin, sonra **İmzanı təsdiqlə** basın.': 'Draw your signature in the field below, then press **Confirm signature**.',
+        'Müraciət qəbul olunmadı. Səbəb:': 'The application was not accepted. Reason:',
+        'Qaralamanı ləğv et': 'Cancel the draft',
+        'Elektron ərizə göstərilə bilmədi. Səbəb: {type(e).__name__}: {str(e)[:200]}': 'The electronic application could not be displayed. Reason: {type(e).__name__}: {str(e)[:200]}',
+        '<div class="section">Qəbzlər və elektron ərizələr</div>': '<div class="section">Receipts and electronic applications</div>',
+        '📎 Müvafiq sənədə bax': '📎 View relevant document',
+        '🧾 Qəbzə bax': '🧾 View receipt',
+        'Sənəd yüklənməyib.': 'No document has been uploaded.',
+        'Qəbz yüklənməyib.': 'No receipt has been uploaded.',
+        '✅ Ərizə imzalanıb və qəbul edilib ({signed})': '✅ Application signed and accepted ({signed})',
+        'Bu tələbənin hələ müraciəti yoxdur.': 'This student has no applications yet.',
+        '<div class="section">Ödənişlər · fənnə klik edib statusa baxın</div>': '<div class="section">Payments · click a subject to view its status</div>',
+        'Tyutor tərəfindən müvafiq sənəd yüklənmədi.': 'No relevant document was uploaded by the tutor.',
+        'Tyutor tərəfindən qəbz yüklənmədi.': 'No receipt was uploaded by the tutor.',
+        '📄 Ərizəyə bax': '📄 View application',
+        '<div class="ex-card"><div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FİN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Kurs {esc(s[\'course\'])}</span><span class="ex-chip">👥 Qrup {esc(s[\'group\'])}</span><span class="ex-chip">🪙 {esc(s[\'payment_form\'])}</span><span class="ex-chip">🌐 {esc(s[\'language\'])}</span></div><div class="pills left">{counts_html(apps)}</div></div>': '<div class="ex-card"><div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FIN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Course {esc(s[\'course\'])}</span><span class="ex-chip">👥 Group {esc(s[\'group\'])}</span><span class="ex-chip">🪙 {esc(s[\'payment_form\'])}</span><span class="ex-chip">🌐 {esc(s[\'language\'])}</span></div><div class="pills left">{counts_html(apps)}</div></div>',
+        'Müraciətlər': 'Applications',
+        '25% və ya Gəlmədi imtahanı əlavə et': 'Add a 25% or Absent exam',
+        '<div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FİN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Kurs {esc(s[\'course\'])}</span></div><div class="pills left">{counts_html(m[\'apps\'])}</div>': '<div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FIN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Course {esc(s[\'course\'])}</span></div><div class="pills left">{counts_html(m[\'apps\'])}</div>',
+        'Aç': 'Open',
+        'Qrup {group}': 'Group {group}',
+        '← Qruplara qayıt': '← Back to groups',
+        '<div class="section">{esc(title)} · {len(applicants)} müraciət edən tələbə</div>': '<div class="section">{esc(title)} · {len(applicants)} students applied</div>',
+        'Bu qrupda müraciət edən tələbə yoxdur.': 'No students in this group have applied.',
+        "Müraciəti olmayan tələbəyə müraciət əlavə etmək üçün 'Tələbə əlavə et' düyməsindən istifadə edin.": "To add an application for a student who has none, use the 'Add student' button.",
+        '<div class="section">Müraciət edən tələbələrin qrupları</div>': '<div class="section">Groups of students who applied</div>',
+        'Qrup {g}': 'Group {g}',
+        '<div class="ex-group-head" style="background:{grad};"><span>{esc(title)}</span><span class="ex-group-count">{len(applicants)} nəfər</span></div>': '<div class="ex-group-head" style="background:{grad};"><span>{esc(title)}</span><span class="ex-group-count">{len(applicants)} people</span></div>',
+        'Qrupu aç': 'Open group',
+        'Hələ müraciət edən tələbə yoxdur. Tələbə əlavə et düyməsi ilə tapıb müraciət əlavə edə bilərsiniz.': "No students have applied yet. Use the 'Add student' button to find a student and add an application.",
+        '← Qrupa qayıt': '← Back to group',
+        "{m['student']['name']} · Qrup {m['student']['group'] or '—'} · {m['student']['fin']}": "{m['student']['name']} · Group {m['student']['group'] or '—'} · {m['student']['fin']}",
+        '<div class="section">Tələbə axtarışı</div>': '<div class="section">Student search</div>',
+        'Qrup nömrəsi, FİN kodu və ya ad-soyad yazın': 'Enter group number, FIN code or full name',
+        'Qrup nömrəsi, FİN kodu və ya ad-soyadın bir hissəsini yazın. Siyahı yazdıqca süzülür.': 'Enter a group number, FIN code or part of the full name. The list filters as you type.',
+        "Excel yükləmək üçün requirements.txt faylında 'openpyxl' olmalıdır.": "To download Excel, 'openpyxl' must be in the requirements.txt file.",
+        '⬇️ Müraciətləri Excel-ə yüklə ({len(rows)} təsdiqlənmiş sətir)': '⬇️ Download applications to Excel ({len(rows)} approved rows)',
+        'Saxlanmadı: {label}. Səbəb: {message}. Ekran əvvəlki dəyərlərə qaytarıldı.': 'Not saved: {label}. Reason: {message}. The screen was restored to the previous values.',
+        'Tyutor məlumatı tapılmadı. Tutorlar cədvəlini yoxlayın.': 'Tutor data not found. Check the Tutors sheet.',
+        'Sizin tələbələrinizə aid məlumat tapılmadı.': 'No data found for your students.',
+        'Müraciət edən': 'Applicants',
+        'Gözləyir': 'Pending',
+        '✕ Axtarışı bağla': '✕ Close search',
+        '➕ Tələbə əlavə et': '➕ Add student',
+        'Tətbiq köhnə sheets.py ilə işləyir. Yeni sheets.py faylını yükləyin və tətbiqi yenidən başladın.': 'The app is running with an old sheets.py. Upload the new sheets.py file and restart the app.',
+        'Çıxış': 'Log out',
+        'gün': 'days',
+        'saat': 'hours',
+        'dəqiqə': 'minutes',
+        'saniyə': 'seconds',
+        'Uzaqlaşdır': 'Zoom out',
+        'Yaxınlaşdır': 'Zoom in',
+        'Sığdır': 'Fit',
+        'Təkər və ya barmaqla böyüdün': 'Scroll or pinch to zoom',
+        'İmza': 'Signature',
+        'İmzanızı buraya çəkin': 'Draw your signature here',
+        'Təmizlə': 'Clear',
+        'İmzanı təsdiqlə': 'Confirm signature',
+        'Əvvəlcə imzanızı çəkin.': 'First draw your signature.',
+        'Parol': 'Password',
+        'i/q pozub': 'Misconduct',
+        'Bu şəkil brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.': 'This image cannot be previewed in the browser. Use the button below to download and view it.',
+        'Qrupsuz': 'Ungrouped',
+        'Status yoxdur': 'No status',
+        '🔓 Daxil ol': '🔓 Log in',
+        '🔐 Daxil ol': '🔐 Log in',
+        'Salam,': 'Hello,',
+    },
+    "ru": {
+        '25% imtahanına qeydiyyat': 'Регистрация на экзамен 25%',
+        'Gəlmədi': 'Не явился',
+        'Müraciətiniz qəbul edildi': 'Ваше заявление принято',
+        'Müraciətinizə baxılır': 'Ваше заявление рассматривается',
+        'Müraciətiniz təsdiq edildi': 'Ваше заявление утверждено',
+        'Müraciətiniz ləğv edildi': 'Ваше заявление отменено',
+        'Müraciət qəbul edildi': 'Заявление принято',
+        'Müraciətə baxılır': 'На рассмотрении',
+        'Müraciət təsdiq edildi': 'Заявление утверждено',
+        'Müraciət ləğv edildi': 'Заявление отменено',
+        'Qəbul': 'Принято',
+        'Baxılır': 'На рассмотрении',
+        'Təsdiq': 'Утверждено',
+        'Payız': 'Осень',
+        'Yaz': 'Весна',
+        'Seçilməyib': 'Не выбрано',
+        'Müraciətlərinizi və statusunuzu izləmək üçün <b>FİN kodunuzu</b> böyük hərflərlə yazın. <b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. Qeydiyyatdan keçməmisinizsə, <a href="': 'Чтобы отслеживать свои заявления и статус, введите свой <b>FIN-код</b> заглавными буквами. Если вы зарегистрированы на <b>портале справок</b>, введите <b>пароль</b>, который задали там. Если вы не зарегистрированы, задайте пароль на <a href="',
+        '" target="_blank">arayış saytında</a> şifrə təyin edin və sonra bu səhifəyə qayıdıb yenidən daxil olun.': '" target="_blank">сайте справок</a> и затем вернитесь на эту страницу и войдите снова.',
+        '<div class="tyu-hi">✿ XOŞ GƏLMİSİNİZ ✿</div>': '<div class="tyu-hi">✿ ДОБРО ПОЖАЛОВАТЬ ✿</div>',
+        '<div class="tyu-sub">Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri</div>': '<div class="tyu-sub">Студенты по группам, заявления и квитанции об оплате</div>',
+        '<div class="tyu-pill">🌿 Tyutor paneli</div>': '<div class="tyu-pill">🌿 Панель тьютора</div>',
+        '<span class="pill pill-ok">{counts[\'ok\']} təsdiq</span>': '<span class="pill pill-ok">{counts[\'ok\']} утверждено</span>',
+        '<span class="pill pill-wait">{counts[\'wait\']} gözləmə</span>': '<span class="pill pill-wait">{counts[\'wait\']} ожидает</span>',
+        '<span class="pill pill-bad">{counts[\'bad\']} ləğv</span>': '<span class="pill pill-bad">{counts[\'bad\']} отменено</span>',
+        '<span class="pill pill-neutral">Müraciət yoxdur</span>': '<span class="pill pill-neutral">Заявлений нет</span>',
+        'Kəsildi': 'Ниже 17',
+        '1 bal bağışlanma': '1 балл (снисхождение)',
+        'Keçdi': 'Сдано',
+        'Gəlmədi və ya i/q pozub üçün yuxarıdakı seçimdən istifadə edin.': 'Для «Не явился» или нарушения правил используйте выбор выше.',
+        'İmtahan balını rəqəm kimi yazın (məsələn 72 və ya 72,5).': 'Введите балл за экзамен числом (например, 72 или 72,5).',
+        '<div class="reg-info"><div><div class="lbl">Açıq semestr</div><div class="val">{esc(semester)}</div></div><div><div class="lbl">Son tarix</div><div class="val">{esc(until)}</div></div></div>': '<div class="reg-info"><div><div class="lbl">Открытый семестр</div><div class="val">{esc(semester)}</div></div><div><div class="lbl">Крайний срок</div><div class="val">{esc(until)}</div></div></div>',
+        '<div class="reg-banner"><div class="reg-banner-icon">🎓</div><div class="reg-banner-title">25% İMTAHANINA QEYDİYYAT</div><div class="reg-banner-line"></div><div class="reg-banner-sub">Müraciət portalı</div></div>': '<div class="reg-banner"><div class="reg-banner-icon">🎓</div><div class="reg-banner-title">РЕГИСТРАЦИЯ НА ЭКЗАМЕН 25%</div><div class="reg-banner-line"></div><div class="reg-banner-sub">Портал заявлений</div></div>',
+        '<div class="ex-paper"><div class="ex-paper-org">25% İMTAHANINA QEYDİYYAT</div><div class="ex-paper-fac">MÜRACİƏT PORTALI</div><div class="ex-paper-seal">🎓</div><div class="ex-paper-title">SİSTEMƏ GİRİŞ</div><div class="ex-paper-kind">TYUTOR</div><div class="ex-paper-rule"></div><div class="ex-paper-greet">{esc(greet)}</div><div class="ex-paper-sub">{esc(sub)}</div><div class="ex-paper-meta"><span>Sənəd № {doc_no}</span><span>{esc(role_label)}</span><span>Tarix: {now}</span></div></div>': '<div class="ex-paper"><div class="ex-paper-org">РЕГИСТРАЦИЯ НА ЭКЗАМЕН 25%</div><div class="ex-paper-fac">ПОРТАЛ ЗАЯВЛЕНИЙ</div><div class="ex-paper-seal">🎓</div><div class="ex-paper-title">ВХОД В СИСТЕМУ</div><div class="ex-paper-kind">ТЬЮТОР</div><div class="ex-paper-rule"></div><div class="ex-paper-greet">{esc(greet)}</div><div class="ex-paper-sub">{esc(sub)}</div><div class="ex-paper-meta"><span>Документ № {doc_no}</span><span>{esc(role_label)}</span><span>Дата: {now}</span></div></div>',
+        '👁️ Şifrəni göstər': '👁️ Показать пароль',
+        'Şifrə': 'Пароль',
+        'Tyutor kodu': 'Код тьютора',
+        '<div class="notice notice-open"><div class="card-title">🔐 Siz ilk öncə qeydiyyatdan keçməlisiniz</div><div class="card-meta">Bu FİN kodu üçün şifrə hələ təyin olunmayıb. Aşağıdakı keçid vasitəsilə qeydiyyat səhifəsinə keçin və şifrənizi təyin edin.</div></div>': '<div class="notice notice-open"><div class="card-title">🔐 Сначала необходимо зарегистрироваться</div><div class="card-meta">Для этого FIN-кода пароль ещё не задан. Перейдите на страницу регистрации по ссылке ниже и задайте пароль.</div></div>',
+        '🔗 Qeydiyyat səhifəsinə keç': '🔗 Перейти на страницу регистрации',
+        'Şifrənizi təyin etdikdən sonra bu səhifəyə qayıdın və yeni şifrənizlə daxil olun.': 'После установки пароля вернитесь на эту страницу и войдите с новым паролем.',
+        '⚠️ Zəhmət olmasa, FİN kodunuzu daxil edin.': '⚠️ Пожалуйста, введите ваш FIN-код.',
+        '❌ FİN kod və ya şifrə yanlışdır.': '❌ Неверный FIN-код или пароль.',
+        'Müraciət tarixi təyin edilməyib': 'Срок подачи заявлений не установлен',
+        'Tyutorunuz hələ müraciət bitmə tarixi qoymayıb.': 'Ваш тьютор ещё не установил срок подачи заявлений.',
+        'Müraciət qəbulu dayandırılmışdır': 'Приём заявлений приостановлен',
+        "Bitmə tarixi: {fmt_dt(status['until'])}": "Срок: {fmt_dt(status['until'])}",
+        '<div class="reg-cd-title">Müraciət bitməsinə qalan vaxt</div>': '<div class="reg-cd-title">Время до окончания приёма</div>',
+        'FİN kodu': 'FIN-код',
+        'FİN kodunuzu yazın': 'Введите ваш FIN-код',
+        'Şifrənizi yazın': 'Введите пароль',
+        'Tyutor girişi': 'Вход для тьютора',
+        'Tyutor kodunuzu daxil edin': 'Введите код тьютора',
+        'Giriş səhifəsi': 'Страница входа',
+        '❌ Tyutor kodu yanlışdır!': '❌ Неверный код тьютора!',
+        '🔐 Tyutor girişi': '🔐 Вход для тьютора',
+        'Tyutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil.': 'Тьютор ещё не установил срок подачи заявлений. Подача заявлений сейчас невозможна.',
+        'Müraciət tarixi bitmişdir.': 'Срок подачи заявлений истёк.',
+        'Tyutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil.': 'Тьютор ещё не выбрал открытый семестр. Подача заявлений сейчас невозможна.',
+        'Aktiv müraciət': 'Активные заявления',
+        'Qalan müraciət hüququ': 'Оставшееся право на заявления',
+        'Təsdiqlənmiş': 'Утверждённые',
+        'Hələ müraciətiniz yoxdur.': 'У вас пока нет заявлений.',
+        'Yeni müraciət': 'Новое заявление',
+        'Müraciətlərim': 'Мои заявления',
+        'Tələbə məlumatı tapılmadı.': 'Данные студента не найдены.',
+        'Tələbə paneli': 'Панель студента',
+        "{student['specialty']} · Kurs: {student['course']} · Qrup: {student['group']}": "{student['specialty']} · Курс: {student['course']} · Группа: {student['group']}",
+        'Bölmə': 'Раздел',
+        'Gəlmədi — fənn sayına limit yoxdur. Fənlər açıq semestrə aiddir.': '«Не явился» — ограничения на количество предметов нет. Предметы относятся к открытому семестру.',
+        'Aktiv 25% müraciətlərinin limiti ({MAX_SUBJECTS} fən) dolub. Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir.': 'Лимит активных заявлений 25% ({MAX_SUBJECTS} предм.) исчерпан. Для нового заявления нужно отменить одно из существующих.',
+        'Bu ixtisas üçün {season_label(season)} semestrində müraciət edilə biləcək fənn yoxdur.': 'Для этой специальности в семестре {season_label(season)} нет предметов, на которые можно подать заявление.',
+        '<span class="pill pill-neutral">Tyutor tərəfindən · tarix məhdudiyyəti yoxdur</span>': '<span class="pill pill-neutral">Добавлено тьютором · без ограничения по сроку</span>',
+        'Ödənişin qəbzi (mütləq)': 'Квитанция об оплате (обязательно)',
+        'Tyutor 25% müraciətinə ödənişin qəbzini mütləq əlavə edir.': 'Тьютор обязательно прикрепляет квитанцию об оплате к заявлению 25%.',
+        '<span class="pill pill-ok">Müraciət açıqdır</span>': '<span class="pill pill-ok">Приём заявлений открыт</span>',
+        'Ödənişin qəbzi (PDF, JPG və ya PNG)': 'Квитанция об оплате (PDF, JPG или PNG)',
+        'Seçdiyiniz bütün fənnlər üçün bir qəbz yükləyin.': 'Загрузите одну квитанцию для всех выбранных предметов.',
+        'Müvafiq sənəd (mütləq)': 'Соответствующий документ (обязательно)',
+        'Gəlmədi müraciətinə müvafiq sənədi (ərizə, arayış və s.) mütləq əlavə edin.': 'К заявлению «Не явился» обязательно прикрепите соответствующий документ (заявление, справку и т. п.).',
+        '<span class="pill pill-received">Qalan hüquq: {remaining_25} fən</span>': '<span class="pill pill-received">Осталось мест: {remaining_25} предм.</span>',
+        '<span class="pill pill-receipt">Açıq semestr: {esc(season_label(season))}</span> {quota} {tail}': '<span class="pill pill-receipt">Открытый семестр: {esc(season_label(season))}</span> {quota} {tail}',
+        '**25% müraciəti:** kreditin cəmindən asılı olmayaraq ən çox **{MAX_SUBJECTS} fən** seçilə bilər. Qalan hüquq: **{remaining_25} fən**. Ən azı 1 fənn seçilməlidir; ikinci fənn istəyə bağlıdır.': '**Заявление 25%:** независимо от суммы кредитов можно выбрать не более **{MAX_SUBJECTS} предм.** Осталось: **{remaining_25} предм.** Нужно выбрать минимум 1 предмет; второй предмет необязателен.',
+        'Gəlmədi növündə fənnlərin sayına limit yoxdur. Neçə fənn olduğunu seçin; hər fənn ayrı siyahıdan seçilir.': 'Для «Не явился» ограничения на количество предметов нет. Выберите количество предметов; каждый предмет выбирается из отдельного списка.',
+        'Neçə fənn üçün Gəlmədi?': 'По скольким предметам «Не явился»?',
+        'Artıq müraciət etdiyiniz fənlər siyahıda göstərilmir. Eyni fənn həm 25%, həm də Gəlmədi üçün seçilə bilməz.': 'Предметы, на которые вы уже подали заявление, в списке не показываются. Один и тот же предмет нельзя выбрать одновременно для 25% и для «Не явился».',
+        '1-ci fənn (məcburi)': '1-й предмет (обязательно)',
+        'Fənn seçin': 'Выберите предмет',
+        '2-ci fənn (istəyə bağlı)': '2-й предмет (необязательно)',
+        'Yalnız bir fənn istəyirsinizsə boş buraxın': 'Оставьте пустым, если нужен только один предмет',
+        "{i + 1}-ci fənn ({'məcburi' if i == 0 else 'istəyə bağlı'})": "{i + 1}-й предмет ({'məcburi' if i == 0 else 'istəyə bağlı'})",
+        'məcburi': 'обязательный',
+        'istəyə bağlı': 'необязательный',
+        'Bu fənni seçmək istəmirsinizsə boş buraxın': 'Оставьте пустым, если не хотите выбирать этот предмет',
+        'Müraciət et': 'Подать заявление',
+        '1-ci fənni seçin.': 'Выберите 1-й предмет.',
+        'Ən azı bir fənn seçin.': 'Выберите хотя бы один предмет.',
+        'Eyni fənni iki dəfə seçmək olmaz.': 'Один и тот же предмет нельзя выбрать дважды.',
+        'Seçdiyiniz fənlərdən biri üçün artıq müraciət var (25% və ya Gəlmədi). Eyni fənn yenidən seçilə bilməz.': 'По одному из выбранных предметов уже есть заявление (25% или «Не явился»). Тот же предмет нельзя выбрать повторно.',
+        'Aktiv 25% müraciətlərinin limiti dolub. Yeni müraciət üçün mövcud müraciətlərdən biri ləğv edilməlidir.': 'Лимит активных заявлений 25% исчерпан. Для нового заявления нужно отменить одно из существующих.',
+        '25% müraciətində ən çox {fresh_remaining_25} fənn seçə bilərsiniz (kreditin cəmindən asılı deyil).': 'В заявлении 25% можно выбрать не более {fresh_remaining_25} предм. (независимо от суммы кредитов).',
+        'Müvafiq sənədi yükləyin.': 'Загрузите соответствующий документ.',
+        'Ödənişin qəbzini yükləyin.': 'Загрузите квитанцию об оплате.',
+        'Qəbzi yükləyin.': 'Загрузите квитанцию.',
+        'Fayl {MAX_RECEIPT_MB} MB-dan böyük ola bilməz.': 'Файл не может быть больше {MAX_RECEIPT_MB} МБ.',
+        'Ərizə qaralaması yaradılmadı. Səbəb:': 'Черновик заявления не создан. Причина:',
+        'Elektron ərizə yaradılmadı, müraciət saxlanılmadı. Səbəb:': 'Электронное заявление не создано, заявление не сохранено. Причина:',
+        'Müraciət göndərilir, bir az gözləyin...': 'Заявление отправляется, пожалуйста, подождите...',
+        'Elektron ərizə Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:': 'Электронное заявление не загружено в Drive, заявление не сохранено. Причина:',
+        'Qəbz Drive-a yüklənmədi, müraciət saxlanılmadı. Səbəb:': 'Квитанция не загружена в Drive, заявление не сохранено. Причина:',
+        'Müraciət saxlanılmadı. Səbəb:': 'Заявление не сохранено. Причина:',
+        "{student['name']} üçün {len(chosen)} fən üzrə ({kind}) müraciət yaradıldı.": "Для {student['name']} создано заявление ({kind}) по предметам: {len(chosen)}.",
+        ' Qəbz tutor tərəfindən yüklənmədi.': ' Квитанция не загружена тьютором.',
+        '<span class="pill pill-bad">Format tanınmadı</span>': '<span class="pill pill-bad">Формат не распознан</span>',
+        '<span class="pill pill-ok">Açıqdır</span>': '<span class="pill pill-ok">Открыто</span>',
+        '<span class="pill pill-neutral">Təyin edilməyib</span>': '<span class="pill pill-neutral">Не задано</span>',
+        '<div class="card"><div class="lbl">Açıq semestr</div><div class="val">{esc(season)}</div>{season_pill}</div>': '<div class="card"><div class="lbl">Открытый семестр</div><div class="val">{esc(season)}</div>{season_pill}</div>',
+        '<div class="card"><div class="lbl">Müraciət bitmə tarixi</div><div class="val">{esc(deadline_value)}</div>{dl_pill}</div>': '<div class="card"><div class="lbl">Срок подачи заявлений</div><div class="val">{esc(deadline_value)}</div>{dl_pill}</div>',
+        "Semestr və bitmə tarixi Google Sheet-in 'Tutorlar' cədvəlindən oxunur. Dəyişiklik üçün həmin cədvəli redaktə edin.": 'Семестр и срок подачи читаются из листа «Tutorlar» Google Sheet. Чтобы их изменить, отредактируйте этот лист.',
+        "Açıq semestr təyin edilməyib. Tutorlar cədvəlində 'Semestr' xanasını doldurun.": 'Открытый семестр не задан. Заполните ячейку «Semestr» на листе «Tutorlar».',
+        "{student['name']} üçün müraciət yaradırsınız. Fənlər açıq semestrə və tələbənin ixtisasına görə göstərilir. 25% növündə maksimum 2 fən, Gəlmədi növündə limit yoxdur.": "Вы создаёте заявление для {student['name']}. Предметы показаны по открытому семестру и специальности студента. Для типа 25% — не более 2 предметов; для «Не явился» ограничения нет.",
+        '<span class="pill pill-ok">Parol təyin edilib</span>': '<span class="pill pill-ok">Пароль задан</span>',
+        '<span class="pill pill-neutral">Parol hələ təyin edilməyib</span>': '<span class="pill pill-neutral">Пароль ещё не задан</span>',
+        '<div class="card"><div class="head"><div><div class="card-title">Parol idarəsi</div><div class="card-meta">Parolu sıfırladıqda tələbə növbəti girişdə qeydiyyat keçidinə yönləndiriləcək və orada yeni şifrə təyin edəcək.</div><div class="card-meta">Yeni şifrəni siz görmürsünüz.</div></div>{pill}</div></div>': '<div class="card"><div class="head"><div><div class="card-title">Управление паролем</div><div class="card-meta">При сбросе пароля студент при следующем входе будет перенаправлен на страницу регистрации, где задаст новый пароль.</div><div class="card-meta">Новый пароль вы не увидите.</div></div>{pill}</div></div>',
+        'Parol artıq sıfırlanıb və ya hələ təyin edilməyib. Sıfırlamağa ehtiyac yoxdur.': 'Пароль уже сброшен или ещё не задан. Сброс не требуется.',
+        'Parolu sıfırla': 'Сбросить пароль',
+        "{student['name']} üçün mövcud parol silinəcək. Əminsinizmi?": "Текущий пароль для {student['name']} будет удалён. Вы уверены?",
+        'Bəli, parolu sıfırla': 'Да, сбросить пароль',
+        'Parol sıfırlanmadı. Səbəb:': 'Пароль не сброшен. Причина:',
+        "{student['name']} üçün parol sıfırlandı. Tələbə qeydiyyat səhifəsindən yeni şifrə təyin etməlidir.": "Пароль для {student['name']} сброшен. Студент должен задать новый пароль на странице регистрации.",
+        '<span class="pill pill-receipt">📎 Sənəd {n}</span>': '<span class="pill pill-receipt">📎 Документ {n}</span>',
+        '<span class="pill pill-neutral">Sənəd yoxdur</span>': '<span class="pill pill-neutral">Документа нет</span>',
+        '<span class="pill pill-receipt">🧾 Qəbz {n}</span>': '<span class="pill pill-receipt">🧾 Квитанция {n}</span>',
+        '<span class="pill pill-neutral">Qəbz yoxdur</span>': '<span class="pill pill-neutral">Квитанции нет</span>',
+        '<div class="head"><div><div class="card-title">Ödəniş {n} · {len(items)} fən</div><div class="card-meta">Müraciət tarixi: {esc(date_text)}</div></div><div class="pills">{kind_pill(app_kind(items[0]))}{tag}</div></div><div class="pills left">{counts_html(items)}</div>': '<div class="head"><div><div class="card-title">Оплата {n} · предметов: {len(items)}</div><div class="card-meta">Дата заявления: {esc(date_text)}</div></div><div class="pills">{kind_pill(app_kind(items[0]))}{tag}</div></div><div class="pills left">{counts_html(items)}</div>',
+        '<div class="card k-{kind}"><div class="head"><div><div class="card-title">Hazırkı vəziyyət</div><div class="card-meta">Nəticə: <b>{esc(app[\'result\']) or \'—\'}</b></div><div class="card-meta">Qeydiyyat: {esc(app[\'date\'])}</div><div class="card-meta">İmtahan qeydi: <b>{esc(app.get(\'exam_note\')) or \'—\'}</b></div></div>{status_badge(app[\'status\'])}</div></div>': '<div class="card k-{kind}"><div class="head"><div><div class="card-title">Текущее состояние</div><div class="card-meta">Результат: <b>{esc(app[\'result\']) or \'—\'}</b></div><div class="card-meta">Регистрация: {esc(app[\'date\'])}</div><div class="card-meta">Примечание к экзамену: <b>{esc(app.get(\'exam_note\')) or \'—\'}</b></div></div>{status_badge(app[\'status\'])}</div></div>',
+        'Hörmətli {tutor}, ': 'Уважаемый(ая) {tutor}, ',
+        '{greet}universitetin müəyyən edilmiş qaydalarına əsasən, {field} maksimum {MAX_SCORE} ola bilər. {MAX_SCORE} baldan yuxarı nəticənin daxil edilməsinə icazə verilmir. Tərəfinizdən {typed} bal qeyd edildiyi üçün həmin nəticə sistemdə saxlanılmamışdır. Xahiş edirik, balı müvafiq qaydalara uyğun olaraq yenidən daxil edəsiniz.': '{greet}в соответствии с правилами университета, {field} может быть не больше {MAX_SCORE}. Балл выше {MAX_SCORE} не принимается. Поскольку вами указано {typed} баллов, этот результат не сохранён в системе. Пожалуйста, введите балл снова в соответствии с правилами.',
+        '⚠️ Xəbərdarlıq': '⚠️ Предупреждение',
+        'Giriş balını rəqəm kimi yazın (məsələn 72 və ya 72,5).': 'Введите балл при поступлении числом (например, 72 или 72,5).',
+        'giriş balı': 'балл при поступлении',
+        'imtahan balı': 'балл за экзамен',
+        'Bu statusa keçid mümkün deyil.': 'Переход к этому статусу невозможен.',
+        'Elektron ərizə Drive-a yüklənmədi, müraciət təsdiqlənmədi. Səbəb: {type(e).__name__}: {str(e)[:300]}': 'Электронное заявление не загружено в Drive, заявление не утверждено. Причина: {type(e).__name__}: {str(e)[:300]}',
+        'Giriş balı': 'Балл при поступлении',
+        '0–{MAX_SCORE} arası rəqəm yazın. Yazıb Enter basın və ya başqa xanaya keçin.': 'Введите число от 0 до {MAX_SCORE}. Введите и нажмите Enter или перейдите в другое поле.',
+        'İmtahanda topladığı bal': 'Балл, полученный на экзамене',
+        '0–{MAX_SCORE} arası rəqəm yazın. Aşağıdan Gəlmədi və ya i/q pozub seçilibsə bu xana boş qalır.': 'Введите число от 0 до {MAX_SCORE}. Если ниже выбрано «Не явился» или нарушение правил, это поле остаётся пустым.',
+        'Xüsusi hal (imtahan)': 'Особый случай (экзамен)',
+        'Yalnız biri seçilə bilər. İmtahan balı yazılıbsa bu seçim bağlanır.': 'Можно выбрать только одно. Если введён балл за экзамен, этот выбор блокируется.',
+        'Giriş və imtahan balı yalnız təsdiqlənmiş müraciətdə yazılır.': 'Баллы при поступлении и за экзамен вносятся только для утверждённого заявления.',
+        'Gəlmədi və ya i/q pozub yalnız biri seçilə bilər. Seçilibsə imtahan balı bağlanır; imtahan balı yazılıbsa bu seçim bağlanır.': 'Можно выбрать только «Не явился» или нарушение правил. Если что-то выбрано, балл за экзамен блокируется; если введён балл за экзамен, этот выбор блокируется.',
+        "Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}": "Результат (автоматически): {res_now or '—'}   ·   Примечание к экзамену: {note_now or '—'}",
+        'Müraciətin statusu': 'Статус заявления',
+        'Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur.': 'Статус меняется только вперёд. Изменение применяется сразу.',
+        'Bu müraciətin statusu artıq son vəziyyətdədir və dəyişdirilə bilməz.': 'Статус этого заявления уже окончательный и не может быть изменён.',
+        'Dəyişikliklər avtomatik yadda saxlanılır. Statusu geri qaytarmaq mümkün deyil.': 'Изменения сохраняются автоматически. Вернуть статус назад нельзя.',
+        'Müvafiq sənəd': 'Соответствующий документ',
+        'Ödəniş qəbzi': 'Квитанция об оплате',
+        ' açılmadı. Drive icazələrini yoxlayın.': ' не удалось открыть. Проверьте права доступа к Drive.',
+        'Sənəd': 'Документ',
+        'Qəbz': 'Квитанция',
+        'Bu fayl brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.': 'Этот файл нельзя просмотреть в браузере. Скачайте его кнопкой ниже и откройте.',
+        'Sənədi yüklə': 'Скачать документ',
+        'Qəbzi yüklə': 'Скачать квитанцию',
+        'Məlumat tapılmadı': 'Информация не найдена',
+        'Tyutor': 'Тьютор',
+        'Tyutor tərəfindən manual olaraq əlavə edilib.': 'Добавлено тьютором вручную.',
+        'Tələbə': 'Студент',
+        'Tələbə özü müraciət edibdir.': 'Студент подал заявление сам.',
+        'Ərizə hələ təsdiqlənməyib. Aşağıdakı önizləmə cari məlumatlardan hazırlanıb; tyutor təsdiqləyəndə Drive-a yüklənəcək.': 'Заявление ещё не утверждено. Предпросмотр ниже составлен по текущим данным; он будет загружен в Drive, когда тьютор его утвердит.',
+        'Ərizəni yüklə': 'Скачать заявление',
+        '📄 Elektron ərizə': '📄 Электронное заявление',
+        '🧾 Ödəniş qəbzi': '🧾 Квитанция об оплате',
+        '📎 Müvafiq sənəd': '📎 Соответствующий документ',
+        'Elektron ərizə açılmadı. Səbəb: {type(e).__name__}: {str(e)[:300]}': 'Электронное заявление не удалось открыть. Причина: {type(e).__name__}: {str(e)[:300]}',
+        'Seçdiyiniz fənlərdən biri üçün artıq müraciət var (25% və ya Gəlmədi). Qaralamanı ləğv edib yenidən seçin.': 'По одному из выбранных предметов уже есть заявление (25% или «Не явился»). Отмените черновик и выберите снова.',
+        '25% müraciətində ən çox {remaining} fənn seçə bilərsiniz (kreditin cəmindən asılı deyil). Qaralamanı ləğv edib yenidən seçin.': 'В заявлении 25% можно выбрать не более {remaining} предм. (независимо от суммы кредитов). Отмените черновик и выберите снова.',
+        '<div class="section">İlkin ərizə qaralaması</div>': '<div class="section">Предварительный черновик заявления</div>',
+        'Ərizə hələ qəbul edilməyib. Qaralamaya baxın, sonra **Ərizəni imzala** basıb imzanızı çəkin. İmzalandıqdan sonra müraciətiniz qəbul olunur.': 'Заявление ещё не принято. Просмотрите черновик, затем нажмите **Подписать заявление** и поставьте подпись. После подписания заявление принимается.',
+        '✍️ Ərizəni imzala': '✍️ Подписать заявление',
+        'İmzanızı aşağıdakı sahəyə çəkin, sonra **İmzanı təsdiqlə** basın.': 'Нарисуйте подпись в поле ниже, затем нажмите **Подтвердить подпись**.',
+        'Müraciət qəbul olunmadı. Səbəb:': 'Заявление не принято. Причина:',
+        'Qaralamanı ləğv et': 'Отменить черновик',
+        'Elektron ərizə göstərilə bilmədi. Səbəb: {type(e).__name__}: {str(e)[:200]}': 'Электронное заявление не удалось показать. Причина: {type(e).__name__}: {str(e)[:200]}',
+        '<div class="section">Qəbzlər və elektron ərizələr</div>': '<div class="section">Квитанции и электронные заявления</div>',
+        '📎 Müvafiq sənədə bax': '📎 Посмотреть соответствующий документ',
+        '🧾 Qəbzə bax': '🧾 Посмотреть квитанцию',
+        'Sənəd yüklənməyib.': 'Документ не загружен.',
+        'Qəbz yüklənməyib.': 'Квитанция не загружена.',
+        '✅ Ərizə imzalanıb və qəbul edilib ({signed})': '✅ Заявление подписано и принято ({signed})',
+        'Bu tələbənin hələ müraciəti yoxdur.': 'У этого студента пока нет заявлений.',
+        '<div class="section">Ödənişlər · fənnə klik edib statusa baxın</div>': '<div class="section">Оплаты · нажмите на предмет, чтобы увидеть статус</div>',
+        'Tyutor tərəfindən müvafiq sənəd yüklənmədi.': 'Тьютор не загрузил соответствующий документ.',
+        'Tyutor tərəfindən qəbz yüklənmədi.': 'Тьютор не загрузил квитанцию.',
+        '📄 Ərizəyə bax': '📄 Посмотреть заявление',
+        '<div class="ex-card"><div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FİN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Kurs {esc(s[\'course\'])}</span><span class="ex-chip">👥 Qrup {esc(s[\'group\'])}</span><span class="ex-chip">🪙 {esc(s[\'payment_form\'])}</span><span class="ex-chip">🌐 {esc(s[\'language\'])}</span></div><div class="pills left">{counts_html(apps)}</div></div>': '<div class="ex-card"><div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FIN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Курс {esc(s[\'course\'])}</span><span class="ex-chip">👥 Группа {esc(s[\'group\'])}</span><span class="ex-chip">🪙 {esc(s[\'payment_form\'])}</span><span class="ex-chip">🌐 {esc(s[\'language\'])}</span></div><div class="pills left">{counts_html(apps)}</div></div>',
+        'Müraciətlər': 'Заявления',
+        '25% və ya Gəlmədi imtahanı əlavə et': 'Добавить экзамен 25% или «Не явился»',
+        '<div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FİN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Kurs {esc(s[\'course\'])}</span></div><div class="pills left">{counts_html(m[\'apps\'])}</div>': '<div class="ex-card-top"><div class="ex-avatar">🧑\u200d🎓</div><div><div class="ex-name">{esc(s[\'name\'])}</div><div class="ex-fin">FIN: {esc(s[\'fin\'])}</div></div></div><div class="ex-chips"><span class="ex-chip">🎯 {esc(s[\'specialty\'])}</span><span class="ex-chip">📅 Курс {esc(s[\'course\'])}</span></div><div class="pills left">{counts_html(m[\'apps\'])}</div>',
+        'Aç': 'Открыть',
+        'Qrup {group}': 'Группа {group}',
+        '← Qruplara qayıt': '← Назад к группам',
+        '<div class="section">{esc(title)} · {len(applicants)} müraciət edən tələbə</div>': '<div class="section">{esc(title)} · подали заявление студентов: {len(applicants)}</div>',
+        'Bu qrupda müraciət edən tələbə yoxdur.': 'В этой группе нет студентов, подавших заявление.',
+        "Müraciəti olmayan tələbəyə müraciət əlavə etmək üçün 'Tələbə əlavə et' düyməsindən istifadə edin.": 'Чтобы добавить заявление студенту, у которого его нет, используйте кнопку «Добавить студента».',
+        '<div class="section">Müraciət edən tələbələrin qrupları</div>': '<div class="section">Группы студентов, подавших заявления</div>',
+        'Qrup {g}': 'Группа {g}',
+        '<div class="ex-group-head" style="background:{grad};"><span>{esc(title)}</span><span class="ex-group-count">{len(applicants)} nəfər</span></div>': '<div class="ex-group-head" style="background:{grad};"><span>{esc(title)}</span><span class="ex-group-count">{len(applicants)} чел.</span></div>',
+        'Qrupu aç': 'Открыть группу',
+        'Hələ müraciət edən tələbə yoxdur. Tələbə əlavə et düyməsi ilə tapıb müraciət əlavə edə bilərsiniz.': 'Пока нет студентов, подавших заявление. Используйте кнопку «Добавить студента», чтобы найти студента и добавить заявление.',
+        '← Qrupa qayıt': '← Назад к группе',
+        "{m['student']['name']} · Qrup {m['student']['group'] or '—'} · {m['student']['fin']}": "{m['student']['name']} · Группа {m['student']['group'] or '—'} · {m['student']['fin']}",
+        '<div class="section">Tələbə axtarışı</div>': '<div class="section">Поиск студента</div>',
+        'Qrup nömrəsi, FİN kodu və ya ad-soyad yazın': 'Введите номер группы, FIN-код или ФИО',
+        'Qrup nömrəsi, FİN kodu və ya ad-soyadın bir hissəsini yazın. Siyahı yazdıqca süzülür.': 'Введите номер группы, FIN-код или часть ФИО. Список фильтруется по мере ввода.',
+        "Excel yükləmək üçün requirements.txt faylında 'openpyxl' olmalıdır.": "Для загрузки Excel в файле requirements.txt должна быть строка 'openpyxl'.",
+        '⬇️ Müraciətləri Excel-ə yüklə ({len(rows)} təsdiqlənmiş sətir)': '⬇️ Скачать заявления в Excel (утверждённых строк: {len(rows)})',
+        'Saxlanmadı: {label}. Səbəb: {message}. Ekran əvvəlki dəyərlərə qaytarıldı.': 'Не сохранено: {label}. Причина: {message}. Экран возвращён к предыдущим значениям.',
+        'Tyutor məlumatı tapılmadı. Tutorlar cədvəlini yoxlayın.': 'Данные тьютора не найдены. Проверьте лист «Tutorlar».',
+        'Sizin tələbələrinizə aid məlumat tapılmadı.': 'Данных по вашим студентам не найдено.',
+        'Müraciət edən': 'Подавшие заявление',
+        'Gözləyir': 'Ожидает',
+        '✕ Axtarışı bağla': '✕ Закрыть поиск',
+        '➕ Tələbə əlavə et': '➕ Добавить студента',
+        'Tətbiq köhnə sheets.py ilə işləyir. Yeni sheets.py faylını yükləyin və tətbiqi yenidən başladın.': 'Приложение работает со старым файлом sheets.py. Загрузите новый sheets.py и перезапустите приложение.',
+        'Çıxış': 'Выход',
+        'gün': 'дн.',
+        'saat': 'ч.',
+        'dəqiqə': 'мин.',
+        'saniyə': 'сек.',
+        'Uzaqlaşdır': 'Уменьшить',
+        'Yaxınlaşdır': 'Увеличить',
+        'Sığdır': 'По размеру',
+        'Təkər və ya barmaqla böyüdün': 'Прокрутите или сведите пальцы для масштаба',
+        'İmza': 'Подпись',
+        'İmzanızı buraya çəkin': 'Нарисуйте подпись здесь',
+        'Təmizlə': 'Очистить',
+        'İmzanı təsdiqlə': 'Подтвердить подпись',
+        'Əvvəlcə imzanızı çəkin.': 'Сначала нарисуйте подпись.',
+        'Parol': 'Пароль',
+        'i/q pozub': 'Нарушение дисциплины',
+        'Bu şəkil brauzerdə önizlənmir. Aşağıdakı düymə ilə yükləyib baxa bilərsiniz.': 'Это изображение нельзя просмотреть в браузере. Скачайте его кнопкой ниже и откройте.',
+        'Qrupsuz': 'Без группы',
+        'Status yoxdur': 'Статус отсутствует',
+        '🔓 Daxil ol': '🔓 Войти',
+        '🔐 Daxil ol': '🔐 Войти',
+        'Salam,': 'Здравствуйте,',
+    },
+}
+
+
 def main():
+    apply_lang_from_query()
     inject_theme()
 
     if not sheets_ready():
@@ -3607,10 +4383,14 @@ def main():
         login_page()
         return
 
-    _, out = st.columns([6, 1])
+    _, lang_a, lang_b, lang_c, out = st.columns([5, 0.7, 0.7, 0.7, 1.3])
+    lang_switch((lang_a, lang_b, lang_c))
     if out.button("Çıxış"):
+        keep_lang = ui_lang()
         st.session_state.clear()
+        st.session_state[UI_LANG_KEY] = keep_lang
         st.rerun()
+        return
 
     if st.session_state["role"] == "student":
         student_page(st.session_state["fin"])
