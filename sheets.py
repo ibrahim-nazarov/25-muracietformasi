@@ -333,9 +333,12 @@ def with_pending(item):
     return item
 
 
-def has_write_errors():
+def has_write_errors(rows=None):
+    """rows verilsə yalnız həmin sətirlərdə xəta olub-olmadığına baxır; verilməsə ümumi."""
     with _WRITE_LOCK:
-        return bool(_WRITE_ERRORS)
+        if rows is None:
+            return bool(_WRITE_ERRORS)
+        return any(r in _WRITE_ERRORS for r in rows)
 
 
 def pop_all_write_errors():
@@ -343,6 +346,12 @@ def pop_all_write_errors():
         errors = dict(_WRITE_ERRORS)
         _WRITE_ERRORS.clear()
     return errors
+
+
+def pop_write_errors(rows):
+    """Yalnız verilən sətirlərin xətalarını götürür: başqa tyutorun tələbəsinin adı görünmür."""
+    with _WRITE_LOCK:
+        return {r: _WRITE_ERRORS.pop(r) for r in list(_WRITE_ERRORS) if r in rows}
 
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
