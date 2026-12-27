@@ -664,6 +664,11 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
   .stTabs [data-baseweb="tab"] p { font-size: 14px; white-space: nowrap; }
   .ex-group-head { font-size: 15px; }
 }
+/* Ərizə önizləməsi (Word kağızı): telefonda kağız öz enində qalır, yanlara sürüşdürülür */
+.doc-scroll { width: 100%; box-sizing: border-box; padding: 2px 2px 8px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+@media (max-width: 640px) {
+  .doc-page { min-width: 680px !important; padding-left: 36px !important; padding-right: 36px !important; }
+}
 </style>
 """
 
@@ -2840,13 +2845,13 @@ def application_preview_html(data):
     )
     # A4 şaquli vərəq: en 210 mm, şablonun kənar boşluqları; qeyd vərəqin ən altında
     return (
-        '<div data-noi18n="1" style="background:#ffffff;color:#111827;box-sizing:border-box;width:100%;max-width:210mm;'
+        '<div class="doc-scroll"><div data-noi18n="1" class="doc-page" style="background:#ffffff;color:#111827;box-sizing:border-box;width:100%;max-width:210mm;'
         'min-height:297mm;margin:0 auto;padding:52px 44px 40px;border:1px solid #d1d5db;'
         'box-shadow:0 1px 4px rgba(0,0,0,.12);display:flex;flex-direction:column;'
         "font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5\">"
         + "".join(parts)
         + ('<div style="margin-top:auto;padding-top:18px">' + footer_html + "</div>" if footer_html else "")
-        + "</div>"
+        + "</div></div>"
     )
 
 
