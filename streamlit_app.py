@@ -7,6 +7,7 @@ import json
 import math
 import mimetypes
 import re
+import secrets
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -1459,12 +1460,40 @@ def student_page(fin):
 
 # ---------- Müraciət formu (tələbə və tutor üçün ortaq) ----------
 
+def course_number(value):
+    """Kurs: '2', '2-ci', '2-ci kurs' → 2. Rəqəm yoxdursa None."""
+    found = re.search(r"\d+", str(value or ""))
+    return int(found.group()) if found else None
+
+
+def semester_number(value):
+    """Semestr: 'Payız-3', 'payiz 3' → 3. Rəqəm yoxdursa None."""
+    found = re.search(r"\d+", str(value or ""))
+    return int(found.group()) if found else None
+
+
+def semester_limit(season, course):
+    """Tələbənin kursuna görə ən yüksək semestr nömrəsi (cari kursa qədər hamısı).
+    Kurs k: Payız → 2k-1 (Payız-1, Payız-3, …), Yaz → 2k (Yaz-2, Yaz-4, …).
+    Məsələn 2-ci kurs Payız seçəndə Payız-1 və Payız-3; Yaz seçəndə Yaz-2 və Yaz-4 görünür."""
+    k = course_number(course)
+    key = season_key(season)
+    if k is None or not key:
+        return None
+    return 2 * k - 1 if key == "payiz" else 2 * k
+
+
 def subject_options(student, season, active):
-    """Açıq semestrin, tələbənin ixtisasının və hələ götürülməmiş fənlərin siyahısı."""
+    """Açıq semestrin, tələbənin kursuna uyğun semestrlərin və hələ götürülməmiş fənlərin siyahısı."""
     taken = {(a["subject"], a["semester"]) for a in active}
+    limit = semester_limit(season, student.get("course"))
     by_key = {}
     for s in db.list_subjects(student["specialty_code"]):
         if season_key(s["semester"]) != season_key(season):
+            continue
+        number = semester_number(s["semester"])
+        # Kurs və ya semestr nömrəsi oxunmursa fənn göstərilmir: səhv xana tələbəyə yanlış fənn vermir
+        if limit is None or number is None or number > limit:
             continue
         if (s["subject"], s["semester"]) in taken:
             continue
@@ -3490,6 +3519,7 @@ def excel_formulas(r, col):
 def build_applications_xlsx(rows, password=None):
     from openpyxl.styles import Font, Protection
     from openpyxl.utils import get_column_letter
+    from openpyxl.workbook.protection import WorkbookProtection
     from openpyxl.worksheet.datavalidation import DataValidation
 
     keys = list(EXCEL_KEYS)
@@ -3560,10 +3590,16 @@ def build_applications_xlsx(rows, password=None):
     for r in range(2, last + 1):
         for k in EDITABLE_EXPORT_KEYS:
             ws[f"{col[k]}{r}"].protection = Protection(locked=False)
+    # Parol verilməyibsə təsadüfi parol qoyulur: heç kim (tyutor da) qorunmanı bir kliklə aça bilmir.
+    # Parol Streamlit secrets-də 'excel_password' ilə sabit təyin oluna bilər.
+    password = password or secrets.token_urlsafe(16)
     ws.protection.sheet = True
     ws.protection.formatColumns = False
-    if password:
-        ws.protection.set_password(password)
+    ws.protection.set_password(password)
+    choices.protection.sheet = True
+    choices.protection.set_password(password)
+    wb.security = WorkbookProtection(lockStructure=True)
+    wb.security.set_workbook_password(password)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -3593,17 +3629,19 @@ def export_button(roster, tutor):
     )
 
 
-def apply_write_errors():
-    """Arxa planda yazma xətaları: ekranı əvvəlki dəyərlərə qaytarır və səbəbi göstərir."""
-    for row, (label, message) in db.pop_all_write_errors().items():
+def apply_write_errors(rows=None):
+    """Arxa planda yazma xətaları: ekranı əvvəlki dəyərlərə qaytarır və səbəbi göstərir.
+    rows verilsə yalnız cari tyutorun tələbələrinin sətirləri götürülür (başqa tyutorun xətası görünmür)."""
+    errors = db.pop_all_write_errors() if rows is None else db.pop_write_errors(rows)
+    for row, (label, message) in errors.items():
         st.session_state[f"ver_{row}"] = st.session_state.get(f"ver_{row}", 0) + 1
         st.error(f"Saxlanmadı: {label}. Səbəb: {message}. Ekran əvvəlki dəyərlərə qaytarıldı.")
 
 
 @st.fragment(run_every=2)
 def write_watch():
-    """Yalnız yazma xətası olanda səhifəni yeniləyir; əks halda heç nə dəyişmir."""
-    if db.has_write_errors():
+    """Yalnız cari tyutorun tələbələrinin yazma xətası olanda səhifəni yeniləyir."""
+    if db.has_write_errors(st.session_state.get("t_own_rows", set())):
         st.rerun()
 
 
@@ -3614,7 +3652,10 @@ def tutor_page(tutor_name):
         return
 
     tyutor_hero(tutor_name)
-    apply_write_errors()
+    roster = build_roster(tutor_name)
+    own_rows = {a["row"] for ms in roster.values() for m in ms for a in m["apps"]}
+    st.session_state["t_own_rows"] = own_rows
+    apply_write_errors(own_rows)
     write_watch()
 
     flash = st.session_state.pop("flash", None)
@@ -3623,7 +3664,6 @@ def tutor_page(tutor_name):
 
     tutor_info_cards(tutor)
 
-    roster = build_roster(tutor_name)
     members = [m for ms in roster.values() for m in ms]
     if not members:
         st.info("Sizin tələbələrinizə aid məlumat tapılmadı.")
