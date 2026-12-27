@@ -260,14 +260,21 @@ def _make_dialog(title, body, width="large"):
 
 
 def _lang_css():
+    """Dil düymələri və yuxarı sətir: telefonda da tək sətirdə qalır (sütunlar alt-alta düşmür)."""
     cur = ui_lang()
     return (
         ".st-key-lang_az button, .st-key-lang_en button, .st-key-lang_ru button {"
-        " min-height: 34px !important; padding: 2px 6px !important; border-radius: 10px !important;"
-        " font-weight: 800 !important; background: #D1FAE5 !important; color: #064E3B !important;"
-        " border: 1px solid #A7F3D0 !important; }"
+        " min-height: 34px !important; min-width: 46px !important; width: auto !important;"
+        " padding: 2px 6px !important; border-radius: 10px !important; font-weight: 800 !important;"
+        " background: #D1FAE5 !important; color: #064E3B !important; border: 1px solid #A7F3D0 !important; }"
         f" .st-key-lang_{cur} button {{ background: #064E3B !important; color: #FFFFFF !important;"
         " border-color: #064E3B !important; }"
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) {'
+        " flex-wrap: nowrap !important; align-items: center !important; gap: 6px !important; }"
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div {'
+        " width: auto !important; min-width: 0 !important; flex: 0 0 auto !important; }"
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div:not(:has(button)) {'
+        " flex: 1 1 0 !important; }"
     )
 
 
