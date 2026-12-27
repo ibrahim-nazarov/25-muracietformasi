@@ -261,21 +261,17 @@ def _make_dialog(title, body, width="large"):
 
 
 def _lang_css():
-    """Dil düymələri: yığcam (26 px) və yuxarı sətirdə tək sətir; telefonda da alt-alta düşmür."""
+    """Dil düymələri və yuxarı sətir: telefonda da tək sətirdə qalır (sütunlar alt-alta düşmür)."""
     cur = ui_lang()
     return (
-        ".st-key-lang_az, .st-key-lang_en, .st-key-lang_ru { margin: 0 !important; }"
-        " .st-key-lang_az button, .st-key-lang_en button, .st-key-lang_ru button {"
-        " min-height: 26px !important; height: 26px !important; min-width: 34px !important; width: auto !important;"
-        " padding: 0 7px !important; border-radius: 8px !important; font-weight: 800 !important;"
-        " background: #D1FAE5 !important; color: #064E3B !important; border: 1px solid #A7F3D0 !important;"
-        " box-shadow: none !important; }"
-        " .st-key-lang_az button p, .st-key-lang_en button p, .st-key-lang_ru button p {"
-        " font-size: 12px !important; line-height: 1 !important; margin: 0 !important; }"
+        ".st-key-lang_az button, .st-key-lang_en button, .st-key-lang_ru button {"
+        " min-height: 34px !important; min-width: 46px !important; width: auto !important;"
+        " padding: 2px 6px !important; border-radius: 10px !important; font-weight: 800 !important;"
+        " background: #D1FAE5 !important; color: #064E3B !important; border: 1px solid #A7F3D0 !important; }"
         f" .st-key-lang_{cur} button {{ background: #064E3B !important; color: #FFFFFF !important;"
         " border-color: #064E3B !important; }"
         ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) {'
-        " flex-wrap: nowrap !important; align-items: center !important; gap: 4px !important; }"
+        " flex-wrap: nowrap !important; align-items: center !important; gap: 6px !important; }"
         ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div {'
         " width: auto !important; min-width: 0 !important; flex: 0 0 auto !important; }"
         ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div:not(:has(button)) {'
