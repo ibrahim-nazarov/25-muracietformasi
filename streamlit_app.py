@@ -1305,9 +1305,6 @@ def student_login_panel():
         else:
             title, text = "Müraciət qəbulu dayandırılmışdır", f"Bitmə tarixi: {fmt_dt(status['until'])}"
         st.markdown(notice_html(title, text, "closed"), unsafe_allow_html=True)
-        st.info(
-            "Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Sistemə daxil olub əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz."
-        )
 
     render_pw_reveal("student_pw_show")
     with st.form("student_login_form"):
@@ -1360,6 +1357,17 @@ def application_closed_reason(tutor):
     if season_key(season) == "":
         return "Tyutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil."
     return ""
+
+
+def student_closed_notice(tutor):
+    """Daxil olmuş tələbə üçün müraciət bağlıdırsa yuxarıda göstəriləcək bildiriş (açıqdırsa boş mətn)."""
+    reason = application_closed_reason(tutor)
+    if not reason:
+        return ""
+    deadline = tutor["deadline"] if tutor else None
+    if deadline is not None and datetime.now(BAKU) >= deadline:
+        return "Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz."
+    return reason
 
 
 def apply_form(student, tutor):
@@ -1466,7 +1474,10 @@ def student_page(fin):
     if flash:
         st.success(flash)
 
-    if "student_nav" not in st.session_state and application_closed_reason(tutor):
+    closed_notice = student_closed_notice(tutor)
+    if closed_notice:
+        st.info(closed_notice)
+    if "student_nav" not in st.session_state and closed_notice:
         st.session_state["student_nav"] = STUDENT_NAV_MINE   # müraciət bağlıdırsa tələbə birbaşa "Müraciətlərim"-ə düşür
     nav = st.radio(
         "Bölmə", [STUDENT_NAV_NEW, STUDENT_NAV_MINE], horizontal=True,
@@ -4190,7 +4201,7 @@ I18N_TABLES = {
         'Status yoxdur': 'No status',
         '🔓 Daxil ol': '🔓 Log in',
         '🔐 Daxil ol': '🔐 Log in',
-        'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Sistemə daxil olub əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Application period has ended, so new applications cannot be made. You can still log in to view the status and documents of your earlier applications.',
+        'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Application period has ended, so new applications cannot be made. You can view the status and documents of your earlier applications.',
         'Salam,': 'Hello,',
     },
     "ru": {
@@ -4439,7 +4450,7 @@ I18N_TABLES = {
         'Status yoxdur': 'Статус отсутствует',
         '🔓 Daxil ol': '🔓 Войти',
         '🔐 Daxil ol': '🔐 Войти',
-        'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Sistemə daxil olub əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Приём заявлений завершён, подать новое заявление нельзя. Вы можете войти в систему и посмотреть статус и документы ваших прежних заявлений.',
+        'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Приём заявлений завершён, подать новое заявление нельзя. Вы можете посмотреть статус и документы ваших прежних заявлений.',
         'Salam,': 'Здравствуйте,',
     },
 }
