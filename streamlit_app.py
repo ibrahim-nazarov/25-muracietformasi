@@ -261,33 +261,53 @@ def _make_dialog(title, body, width="large"):
 
 
 def _lang_css():
-    """Dil düymələri və yuxarı sətir: telefonda da tək sətirdə qalır (sütunlar alt-alta düşmür)."""
-    cur = ui_lang()
+    """Dil seçicisi (açılan siyahı): yığcam, yuxarı sətirdə; telefonda da tək sətirdə qalır."""
     return (
-        ".st-key-lang_az button, .st-key-lang_en button, .st-key-lang_ru button {"
-        " min-height: 34px !important; min-width: 46px !important; width: auto !important;"
-        " padding: 2px 6px !important; border-radius: 10px !important; font-weight: 800 !important;"
-        " background: #D1FAE5 !important; color: #064E3B !important; border: 1px solid #A7F3D0 !important; }"
-        f" .st-key-lang_{cur} button {{ background: #064E3B !important; color: #FFFFFF !important;"
-        " border-color: #064E3B !important; }"
-        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) {'
+        ".st-key-lang_pick { margin: 0 !important; width: 96px !important; min-width: 96px !important; }"
+        " .st-key-lang_pick div[data-baseweb=select] > div {"
+        " min-height: 30px !important; height: 30px !important; border-radius: 8px !important;"
+        " background: #D1FAE5 !important; border: 1px solid #A7F3D0 !important; box-shadow: none !important; }"
+        " .st-key-lang_pick div[data-baseweb=select] * {"
+        " color: #064E3B !important; font-size: 13px !important; font-weight: 800 !important; }"
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_pick) {'
         " flex-wrap: nowrap !important; align-items: center !important; gap: 6px !important; }"
-        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div {'
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_pick) > div {'
         " width: auto !important; min-width: 0 !important; flex: 0 0 auto !important; }"
-        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div:not(:has(button)) {'
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_pick) > div:not(:has(button)):not(:has(.st-key-lang_pick)) {'
         " flex: 1 1 0 !important; }"
     )
+
+
+# Streamlit-in yuxarı alətlər çubuğu (Share, ulduz, qələm, GitHub) tələbəyə və tyutora görünmür
+CHROME_CSS = """<style>
+[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stToolbarActions"],
+[data-testid="stDecoration"], [data-testid="stStatusWidget"], [data-testid="stAppDeployButton"],
+.stAppDeployButton, #MainMenu, footer { display: none !important; }
+</style>"""
 
 
 def _set_ui_lang(code):
     st.session_state[UI_LANG_KEY] = code
 
 
-def lang_switch(cols):
-    """Dil seçicisi (AZ · EN · RU). Seçilmiş dil tünd yaşıl düymə kimi göstərilir."""
-    for (code, label), col in zip(UI_LANG_CHOICES, cols):
-        with col:
-            st.button(label, key=f"lang_{code}", on_click=_set_ui_lang, args=(code,), use_container_width=True)
+def _on_lang_pick():
+    st.session_state[UI_LANG_KEY] = st.session_state["lang_pick"]
+
+
+def lang_switch(col):
+    """Dil seçicisi: yığılmış açılan siyahı (cari dil görünür, açanda AZ · EN · RU)."""
+    codes = [code for code, _ in UI_LANG_CHOICES]
+    labels = dict(UI_LANG_CHOICES)
+    with col:
+        st.selectbox(
+            "🌐",
+            options=codes,
+            index=codes.index(ui_lang()),
+            key="lang_pick",
+            format_func=lambda code: labels[code],
+            on_change=_on_lang_pick,
+            label_visibility="collapsed",
+        )
 
 
 def apply_lang_from_query():
@@ -710,6 +730,7 @@ button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover { backg
 
 
 def inject_theme():
+    st.markdown(CHROME_CSS, unsafe_allow_html=True)
     st.markdown("<style>" + _lang_css() + "</style>", unsafe_allow_html=True)
     st.markdown(APP_CSS, unsafe_allow_html=True)
     if st.session_state.get("role") == "tutor":
@@ -1285,16 +1306,17 @@ def student_login_panel():
     status = portal_status(db.list_tutors())
     st.markdown(portal_info_html(status), unsafe_allow_html=True)
 
-    if not status["is_open"]:
+    if status["is_open"]:
+        st.markdown('<div class="reg-cd-title">Müraciət bitməsinə qalan vaxt</div>', unsafe_allow_html=True)
+        components.html(countdown_source(status["until"]), height=112)
+    else:
+        # Müraciət tarixi bitibsə tələbə yenə daxil ola bilər (statusa və sənədlərə baxmaq üçün); yalnız yeni müraciət bağlıdır
         if status["until"] is None:
             title, text = "Müraciət tarixi təyin edilməyib", "Tyutorunuz hələ müraciət bitmə tarixi qoymayıb."
         else:
             title, text = "Müraciət qəbulu dayandırılmışdır", f"Bitmə tarixi: {fmt_dt(status['until'])}"
         st.markdown(notice_html(title, text, "closed"), unsafe_allow_html=True)
-        return
-
-    st.markdown('<div class="reg-cd-title">Müraciət bitməsinə qalan vaxt</div>', unsafe_allow_html=True)
-    components.html(countdown_source(status["until"]), height=112)
+        st.info(CLOSED_LOGIN_NOTE)
     st.markdown(f'<div class="info-note">{STUDENT_INTRO}</div>', unsafe_allow_html=True)
 
     render_pw_reveal("student_pw_show")
@@ -1323,11 +1345,11 @@ def tutor_login_panel():
 
 def login_page():
     # Tyutor girişi sol yuxarıda açılan pəncərədədir: defolt olaraq bağlıdır, klik edəndə açılır
-    left, _, lang_a, lang_b, lang_c = st.columns([2.2, 2.6, 0.7, 0.7, 0.7])
+    left, _, lang_col = st.columns([2.2, 2.4, 1.0])
     with left:
         with st.popover("🔐 Tyutor girişi", use_container_width=True):
             tutor_login_panel()
-    lang_switch((lang_a, lang_b, lang_c))
+    lang_switch(lang_col)
 
     st.markdown(banner_html(), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.6, 1])
@@ -1337,24 +1359,31 @@ def login_page():
 
 # ---------- Tələbə ----------
 
+def application_closed_reason(tutor):
+    """Tələbənin tyutoruna görə müraciət bağlıdırsa səbəb mətni, açıqdırsa boş mətn."""
+    deadline = tutor["deadline"] if tutor else None
+    season = tutor["season"] if tutor else ""
+    if deadline is None:
+        return "Tyutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil."
+    if datetime.now(BAKU) >= deadline:
+        return "Müraciət tarixi bitmişdir."
+    if season_key(season) == "":
+        return "Tyutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil."
+    return ""
+
+
 def apply_form(student, tutor):
+    closed = application_closed_reason(tutor)
+    if closed:
+        # Müraciət bağlıdırsa yeni müraciət yoxdur; imzalanmamış qaralama da qəbul olunmur
+        st.session_state.pop("draft", None)
+        st.info(closed)
+        return
     if st.session_state.get("draft"):
         draft_panel(student)
         return
-    season = tutor["season"] if tutor else ""
-    deadline = tutor["deadline"] if tutor else None
 
-    if deadline is None:
-        st.info("Tyutor hələ müraciət tarixi təyin etməyib. Müraciət hazırda mümkün deyil.")
-        return
-    if datetime.now(BAKU) >= deadline:
-        st.info("Müraciət tarixi bitmişdir.")
-        return
-    if season_key(season) == "":
-        st.info("Tyutorunuz hələ açıq semestr seçməyib. Müraciət hazırda mümkün deyil.")
-        return
-
-    application_form(student, season, "apply_form", deadline, True, False)
+    application_form(student, tutor["season"], "apply_form", tutor["deadline"], True, False)
 
 
 def student_app_card(a):
@@ -1447,6 +1476,8 @@ def student_page(fin):
     if flash:
         st.success(flash)
 
+    if "student_nav" not in st.session_state and application_closed_reason(tutor):
+        st.session_state["student_nav"] = STUDENT_NAV_MINE   # müraciət bağlıdırsa tələbə birbaşa "Müraciətlərim"-ə düşür
     nav = st.radio(
         "Bölmə", [STUDENT_NAV_NEW, STUDENT_NAV_MINE], horizontal=True,
         key="student_nav", label_visibility="collapsed",
@@ -4435,8 +4466,8 @@ def main():
         login_page()
         return
 
-    _, lang_a, lang_b, lang_c, out = st.columns([5, 0.7, 0.7, 0.7, 1.3])
-    lang_switch((lang_a, lang_b, lang_c))
+    _, lang_col, out = st.columns([5, 1.1, 1.3])
+    lang_switch(lang_col)
     if out.button("Çıxış"):
         keep_lang = ui_lang()
         st.session_state.clear()
