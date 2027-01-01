@@ -81,6 +81,7 @@ APP_COLS = {
     "signed_at": "İmzalanma tarixi",
     "kind": "25% or Gəlmədi",
     "exam_note": "İmtahan qeydi",
+    "cancel_reason": "Ləğv səbəbi",
 }
 
 # Sheets tarixi müxtəlif formatda qaytara bilər, hamısını tanıyırıq
@@ -378,11 +379,11 @@ def upload_receipt(data, name):
     return _upload_receipt(data, name)
 
 
-APP_OPTIONAL_KEYS = ("application_link", "added_by", "signed_at")  # köhnə Sheet-də yoxdursa avtomatik əlavə olunur
+APP_OPTIONAL_KEYS = ("application_link", "added_by", "signed_at", "cancel_reason")  # köhnə Sheet-də yoxdursa avtomatik əlavə olunur
 
 
 def _ensure_app_headers(ws, headers):
-    """Köhnə Sheet-də yoxdursa, 'Ərizə' və 'Əlavə edən' sütunlarını cədvəlin sonuna bir dəfəlik əlavə edir."""
+    """Köhnə Sheet-də yoxdursa, 'Ərizə', 'Əlavə edən', 'İmzalanma tarixi' və 'Ləğv səbəbi' sütunlarını cədvəlin sonuna bir dəfəlik əlavə edir."""
     missing = [APP_COLS[k] for k in APP_OPTIONAL_KEYS if APP_COLS[k] not in headers]
     for header in missing:
         ws.update_cell(1, len(headers) + 1, header)
