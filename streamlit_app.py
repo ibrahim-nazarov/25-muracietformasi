@@ -641,6 +641,9 @@ input::placeholder, textarea::placeholder { color: #6B7280 !important; opacity: 
 .notice-open { background: var(--card-bg); color: var(--ink); }
 .notice-closed { background: #fee2e2; border-color: #fecaca; color: #7f1d1d; }
 .notice-empty { background: #fef9c3; border-color: #fde68a; color: #713f12; }
+.cancel-reason { margin-top: 12px; padding: 10px 14px; border-radius: 12px; background: #FEF2F2; border: 1px solid #FECACA; border-left: 5px solid #DC2626; color: #7F1D1D; font-size: .92rem; line-height: 1.5; overflow-wrap: anywhere; }
+.cancel-reason b { color: #991B1B; }
+.cancel-reason-empty { background: #F9FAFB; border-color: #E5E7EB; border-left-color: #9CA3AF; color: #4B5563; }
 
 /* Tyutor səhifəsi: tələbə və qrup kartları (referans ex-card üslubu) */
 .ex-card { background: var(--card-bg); border: 1px solid var(--line); border-radius: 20px; padding: 16px 18px 12px 18px; margin-bottom: 10px; color: var(--ink); box-shadow: 0 8px 20px rgba(124,58,237,.08); }
@@ -1390,7 +1393,7 @@ def student_app_card(a):
         f'<div class="card-title">{esc(a["subject"])}</div>'
         f'<div class="card-meta">{esc(a["semester"])} · {esc(a["credits"])} kredit · {esc(a["date"])}</div>'
         f'</div><div class="pills">{kind_pill(app_kind(a))}{status_pill(a["status"])}</div></div>'
-        f'{progress_html(a["status"])}</div>'
+        f'{progress_html(a["status"])}{cancel_reason_html(a)}</div>'
     )
 
 
@@ -1942,6 +1945,27 @@ def payment_header_html(n, items, date_text, receipt, docs=False):
     )
 
 
+MAX_CANCEL_REASON = 500
+
+
+def clean_cancel_reason(text):
+    """Ləğv səbəbi: bir sətir, artıq boşluqsuz, ən çox 500 simvol. Sheet-də düstur kimi açılmasın deyə təhlükəli əvvəlliyi neytrallaşdırır."""
+    reason = " ".join(str(text or "").split())[:MAX_CANCEL_REASON]
+    if reason[:1] in ("=", "+", "-", "@"):
+        reason = "Səbəb: " + reason
+    return reason
+
+
+def cancel_reason_html(app):
+    """Ləğv edilmiş müraciətin səbəbi (tələbə və tyutor üçün). Ləğv olunmayıbsa boş mətn."""
+    if app.get("status") != STATUS_CANCELLED:
+        return ""
+    reason = str(app.get("cancel_reason") or "").strip()
+    if reason:
+        return f'<div class="cancel-reason"><b>Ləğv səbəbi:</b> {esc(reason)}</div>'
+    return '<div class="cancel-reason cancel-reason-empty">Ləğv səbəbi qeyd edilməyib.</div>'
+
+
 def status_summary_html(app):
     kind = status_kind(app["status"])
     return (
@@ -2070,6 +2094,8 @@ def save_application(app):
                        "result": result, "exam_note": note}
 
     new_status = st.session_state.get(_wk("status", row), app["status"])
+    if new_status == STATUS_CANCELLED and app["status"] != STATUS_CANCELLED:
+        new_status = app["status"]   # ləğv yalnız səbəblə və "Ləğvi təsdiqlə" düyməsi ilə olur (confirm_cancel)
     if new_status not in allowed_statuses(app["status"]):
         errors.append("Bu statusa keçid mümkün deyil.")
     if (new_status == STATUS_APPROVED and app["status"] != STATUS_APPROVED and not errors and not notices
@@ -2095,6 +2121,27 @@ def save_application(app):
         db.queue_application_update(row, updates, label=f"{app['name']} · {app['subject']}")
 
 
+def confirm_cancel(app):
+    """'Ləğvi təsdiqlə' düyməsi: səbəb yazılıbsa statusu və səbəbi birlikdə saxlayır."""
+    row = app["row"]
+    app = db.with_pending(app)
+    if app["status"] == STATUS_CANCELLED:
+        return
+    if STATUS_CANCELLED not in allowed_statuses(app["status"]):
+        st.session_state[f"err_{row}"] = "Bu statusa keçid mümkün deyil."
+        return
+    reason = clean_cancel_reason(st.session_state.get(f"cancel_reason_{row}", ""))
+    if not reason:
+        st.session_state[f"err_{row}"] = "Ləğv səbəbini yazın: tələbə bu səbəbi müraciətlərində görəcək."
+        return
+    db.queue_application_update(
+        row, {"status": STATUS_CANCELLED, "cancel_reason": reason},
+        label=f"{app['name']} · {app['subject']}",
+    )
+    st.session_state.pop(f"cancel_reason_{row}", None)
+    st.session_state[f"ver_{row}"] = st.session_state.get(f"ver_{row}", 0) + 1   # xanalar saxlanmış dəyərdən yenidən qurulsun
+
+
 def application_editor(app):
     """Giriş və imtahan balı, xüsusi hal və status. Dəyişiklik dərhal qəbul olunur."""
     row = app["row"]
@@ -2107,6 +2154,9 @@ def application_editor(app):
         st.error(err)
 
     st.markdown(status_summary_html(app), unsafe_allow_html=True)
+    reason_card = cancel_reason_html(app)
+    if reason_card:
+        st.markdown(reason_card, unsafe_allow_html=True)
 
     _, exam_default = exam_facts(app.get("exam_score"))
     exam_now_text = str(st.session_state.get(_wk("exam", row), fmt_number(exam_default)) or "").strip()
@@ -2156,7 +2206,7 @@ def application_editor(app):
         res_now, note_now = evaluate_exam(entry_now, exam_now, flags_now)
         st.caption(f"Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}")
 
-    st.selectbox(
+    chosen_status = st.selectbox(
         "Müraciətin statusu",
         options,
         index=options.index(current),
@@ -2165,9 +2215,27 @@ def application_editor(app):
         on_change=save_application,
         args=(app,),
         disabled=len(options) == 1,
-        help="Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur.",
+        help="Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur. Ləğv etmək üçün səbəb yazmaq lazımdır.",
     )
-    if len(options) == 1:
+    if chosen_status == STATUS_CANCELLED and current != STATUS_CANCELLED:
+        # Ləğv geri qaytarılmır: səbəb yazılmadan və təsdiqlənmədən saxlanmır
+        st.text_area(
+            "Ləğv səbəbi",
+            key=f"cancel_reason_{row}",
+            max_chars=MAX_CANCEL_REASON,
+            height=90,
+            placeholder="Müraciətin niyə ləğv edildiyini qısaca yazın",
+            help="Bu səbəb tələbənin müraciətlərində görünəcək və Google Sheet-də 'Ləğv səbəbi' sütununa yazılacaq.",
+        )
+        st.button(
+            "Ləğvi təsdiqlə",
+            key=f"cancel_ok_{row}",
+            type="primary",
+            on_click=confirm_cancel,
+            args=(app,),
+        )
+        st.caption("Ləğv etmək üçün səbəbi yazıb 'Ləğvi təsdiqlə' düyməsini basın. Ləğv edilmiş müraciət geri qaytarılmır. Fikrinizi dəyişsəniz, statusu başqa seçimə qaytarın.")
+    elif len(options) == 1:
         st.caption("Bu müraciətin statusu artıq son vəziyyətdədir və dəyişdirilə bilməz.")
     else:
         st.caption("Dəyişikliklər avtomatik yadda saxlanılır. Statusu geri qaytarmaq mümkün deyil.")
@@ -3478,7 +3546,7 @@ EXCEL_KEYS = ("name", "specialty", "course", "group", "division", "payment_form"
               "status", "kind", "exam_note")
 NUMERIC_EXPORT_KEYS = ("entry_score", "credits")       # rəqəm kimi yazılır
 EDITABLE_EXPORT_KEYS = ("entry_score", "exam_score")  # Excel-də yalnız bunlar əl ilə yazılır
-REQUIRED_SHEET_KEYS = ("kind", "exam_note", "result", "status", "entry_score", "exam_score")
+REQUIRED_SHEET_KEYS = ("kind", "exam_note", "result", "status", "entry_score", "exam_score", "cancel_reason")
 
 
 def sheets_ready():
@@ -4108,7 +4176,6 @@ I18N_TABLES = {
         'Gəlmədi və ya i/q pozub yalnız biri seçilə bilər. Seçilibsə imtahan balı bağlanır; imtahan balı yazılıbsa bu seçim bağlanır.': 'Only one of Absent or academic misconduct can be selected. If one is selected, the exam score is locked; if an exam score is entered, this option is locked.',
         "Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}": "Result (automatic): {res_now or '—'}   ·   Exam note: {note_now or '—'}",
         'Müraciətin statusu': 'Application status',
-        'Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur.': 'The status changes only forward. The change is applied immediately.',
         'Bu müraciətin statusu artıq son vəziyyətdədir və dəyişdirilə bilməz.': 'The status of this application is already final and cannot be changed.',
         'Dəyişikliklər avtomatik yadda saxlanılır. Statusu geri qaytarmaq mümkün deyil.': 'Changes are saved automatically. The status cannot be reverted.',
         'Müvafiq sənəd': 'Relevant document',
@@ -4202,6 +4269,14 @@ I18N_TABLES = {
         '🔓 Daxil ol': '🔓 Log in',
         '🔐 Daxil ol': '🔐 Log in',
         'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Application period has ended, so new applications cannot be made. You can view the status and documents of your earlier applications.',
+        'Ləğv səbəbi': 'Cancellation reason',
+        'Ləğv səbəbi qeyd edilməyib.': 'No cancellation reason was recorded.',
+        'Müraciətin niyə ləğv edildiyini qısaca yazın': 'Briefly write why the application is being cancelled',
+        "Bu səbəb tələbənin müraciətlərində görünəcək və Google Sheet-də 'Ləğv səbəbi' sütununa yazılacaq.": "This reason will be visible to the student in their applications and will be written to the 'Cancellation reason' column of the Google Sheet.",
+        'Ləğvi təsdiqlə': 'Confirm cancellation',
+        "Ləğv etmək üçün səbəbi yazıb 'Ləğvi təsdiqlə' düyməsini basın. Ləğv edilmiş müraciət geri qaytarılmır. Fikrinizi dəyişsəniz, statusu başqa seçimə qaytarın.": "To cancel, write the reason and press 'Confirm cancellation'. A cancelled application cannot be restored. If you change your mind, set the status back to another option.",
+        'Ləğv səbəbini yazın: tələbə bu səbəbi müraciətlərində görəcək.': 'Write the cancellation reason: the student will see it in their applications.',
+        'Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur. Ləğv etmək üçün səbəb yazmaq lazımdır.': 'The status changes only forward. The change is applied immediately. A reason is required to cancel.',
         'Salam,': 'Hello,',
     },
     "ru": {
@@ -4357,7 +4432,6 @@ I18N_TABLES = {
         'Gəlmədi və ya i/q pozub yalnız biri seçilə bilər. Seçilibsə imtahan balı bağlanır; imtahan balı yazılıbsa bu seçim bağlanır.': 'Можно выбрать только «Не явился» или нарушение правил. Если что-то выбрано, балл за экзамен блокируется; если введён балл за экзамен, этот выбор блокируется.',
         "Nəticə (avtomatik): {res_now or '—'}   ·   İmtahan qeydi: {note_now or '—'}": "Результат (автоматически): {res_now or '—'}   ·   Примечание к экзамену: {note_now or '—'}",
         'Müraciətin statusu': 'Статус заявления',
-        'Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur.': 'Статус меняется только вперёд. Изменение применяется сразу.',
         'Bu müraciətin statusu artıq son vəziyyətdədir və dəyişdirilə bilməz.': 'Статус этого заявления уже окончательный и не может быть изменён.',
         'Dəyişikliklər avtomatik yadda saxlanılır. Statusu geri qaytarmaq mümkün deyil.': 'Изменения сохраняются автоматически. Вернуть статус назад нельзя.',
         'Müvafiq sənəd': 'Соответствующий документ',
@@ -4451,6 +4525,14 @@ I18N_TABLES = {
         '🔓 Daxil ol': '🔓 Войти',
         '🔐 Daxil ol': '🔐 Войти',
         'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Приём заявлений завершён, подать новое заявление нельзя. Вы можете посмотреть статус и документы ваших прежних заявлений.',
+        'Ləğv səbəbi': 'Причина отмены',
+        'Ləğv səbəbi qeyd edilməyib.': 'Причина отмены не указана.',
+        'Müraciətin niyə ləğv edildiyini qısaca yazın': 'Кратко напишите, почему заявление отменяется',
+        "Bu səbəb tələbənin müraciətlərində görünəcək və Google Sheet-də 'Ləğv səbəbi' sütununa yazılacaq.": 'Эта причина будет видна студенту в его заявлениях и будет записана в столбец «Ləğv səbəbi» Google Sheet.',
+        'Ləğvi təsdiqlə': 'Подтвердить отмену',
+        "Ləğv etmək üçün səbəbi yazıb 'Ləğvi təsdiqlə' düyməsini basın. Ləğv edilmiş müraciət geri qaytarılmır. Fikrinizi dəyişsəniz, statusu başqa seçimə qaytarın.": 'Чтобы отменить, напишите причину и нажмите «Подтвердить отмену». Отменённое заявление восстановить нельзя. Если передумаете, верните статус на другой вариант.',
+        'Ləğv səbəbini yazın: tələbə bu səbəbi müraciətlərində görəcək.': 'Напишите причину отмены: студент увидит её в своих заявлениях.',
+        'Status yalnız irəli dəyişir. Dəyişiklik dərhal qəbul olunur. Ləğv etmək üçün səbəb yazmaq lazımdır.': 'Статус меняется только вперёд. Изменение применяется сразу. Для отмены необходимо указать причину.',
         'Salam,': 'Здравствуйте,',
     },
 }
