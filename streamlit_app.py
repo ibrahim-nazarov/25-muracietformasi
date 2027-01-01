@@ -261,19 +261,20 @@ def _make_dialog(title, body, width="large"):
 
 
 def _lang_css():
-    """Dil seçicisi (açılan siyahı): yığcam, yuxarı sətirdə; telefonda da tək sətirdə qalır."""
+    """Dil düymələri və yuxarı sətir: telefonda da tək sətirdə qalır (sütunlar alt-alta düşmür)."""
+    cur = ui_lang()
     return (
-        ".st-key-lang_pick { margin: 0 !important; width: 96px !important; min-width: 96px !important; }"
-        " .st-key-lang_pick div[data-baseweb=select] > div {"
-        " min-height: 30px !important; height: 30px !important; border-radius: 8px !important;"
-        " background: #D1FAE5 !important; border: 1px solid #A7F3D0 !important; box-shadow: none !important; }"
-        " .st-key-lang_pick div[data-baseweb=select] * {"
-        " color: #064E3B !important; font-size: 13px !important; font-weight: 800 !important; }"
-        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_pick) {'
+        ".st-key-lang_az button, .st-key-lang_en button, .st-key-lang_ru button {"
+        " min-height: 34px !important; min-width: 46px !important; width: auto !important;"
+        " padding: 2px 6px !important; border-radius: 10px !important; font-weight: 800 !important;"
+        " background: #D1FAE5 !important; color: #064E3B !important; border: 1px solid #A7F3D0 !important; }"
+        f" .st-key-lang_{cur} button {{ background: #064E3B !important; color: #FFFFFF !important;"
+        " border-color: #064E3B !important; }"
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) {'
         " flex-wrap: nowrap !important; align-items: center !important; gap: 6px !important; }"
-        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_pick) > div {'
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div {'
         " width: auto !important; min-width: 0 !important; flex: 0 0 auto !important; }"
-        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_pick) > div:not(:has(button)):not(:has(.st-key-lang_pick)) {'
+        ' div[data-testid="stHorizontalBlock"]:has(.st-key-lang_az) > div:not(:has(button)) {'
         " flex: 1 1 0 !important; }"
     )
 
@@ -290,24 +291,11 @@ def _set_ui_lang(code):
     st.session_state[UI_LANG_KEY] = code
 
 
-def _on_lang_pick():
-    st.session_state[UI_LANG_KEY] = st.session_state["lang_pick"]
-
-
-def lang_switch(col):
-    """Dil seçicisi: yığılmış açılan siyahı (cari dil görünür, açanda AZ · EN · RU)."""
-    codes = [code for code, _ in UI_LANG_CHOICES]
-    labels = dict(UI_LANG_CHOICES)
-    with col:
-        st.selectbox(
-            "🌐",
-            options=codes,
-            index=codes.index(ui_lang()),
-            key="lang_pick",
-            format_func=lambda code: labels[code],
-            on_change=_on_lang_pick,
-            label_visibility="collapsed",
-        )
+def lang_switch(cols):
+    """Dil seçicisi (AZ · EN · RU). Seçilmiş dil tünd yaşıl düymə kimi göstərilir."""
+    for (code, label), col in zip(UI_LANG_CHOICES, cols):
+        with col:
+            st.button(label, key=f"lang_{code}", on_click=_set_ui_lang, args=(code,), use_container_width=True)
 
 
 def apply_lang_from_query():
@@ -1316,7 +1304,9 @@ def student_login_panel():
         else:
             title, text = "Müraciət qəbulu dayandırılmışdır", f"Bitmə tarixi: {fmt_dt(status['until'])}"
         st.markdown(notice_html(title, text, "closed"), unsafe_allow_html=True)
-        st.info(CLOSED_LOGIN_NOTE)
+        st.info(
+            "Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Sistemə daxil olub əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz."
+        )
     st.markdown(f'<div class="info-note">{STUDENT_INTRO}</div>', unsafe_allow_html=True)
 
     render_pw_reveal("student_pw_show")
@@ -1345,11 +1335,11 @@ def tutor_login_panel():
 
 def login_page():
     # Tyutor girişi sol yuxarıda açılan pəncərədədir: defolt olaraq bağlıdır, klik edəndə açılır
-    left, _, lang_col = st.columns([2.2, 2.4, 1.0])
+    left, _, lang_a, lang_b, lang_c = st.columns([2.2, 2.6, 0.7, 0.7, 0.7])
     with left:
         with st.popover("🔐 Tyutor girişi", use_container_width=True):
             tutor_login_panel()
-    lang_switch(lang_col)
+    lang_switch((lang_a, lang_b, lang_c))
 
     st.markdown(banner_html(), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.6, 1])
@@ -4200,6 +4190,7 @@ I18N_TABLES = {
         'Status yoxdur': 'No status',
         '🔓 Daxil ol': '🔓 Log in',
         '🔐 Daxil ol': '🔐 Log in',
+        'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Sistemə daxil olub əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Application period has ended, so new applications cannot be made. You can still log in to view the status and documents of your earlier applications.',
         'Salam,': 'Hello,',
     },
     "ru": {
@@ -4448,6 +4439,7 @@ I18N_TABLES = {
         'Status yoxdur': 'Статус отсутствует',
         '🔓 Daxil ol': '🔓 Войти',
         '🔐 Daxil ol': '🔐 Войти',
+        'Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Sistemə daxil olub əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz.': 'Приём заявлений завершён, подать новое заявление нельзя. Вы можете войти в систему и посмотреть статус и документы ваших прежних заявлений.',
         'Salam,': 'Здравствуйте,',
     },
 }
@@ -4466,8 +4458,8 @@ def main():
         login_page()
         return
 
-    _, lang_col, out = st.columns([5, 1.1, 1.3])
-    lang_switch(lang_col)
+    _, lang_a, lang_b, lang_c, out = st.columns([5, 0.7, 0.7, 0.7, 1.3])
+    lang_switch((lang_a, lang_b, lang_c))
     if out.button("Çıxış"):
         keep_lang = ui_lang()
         st.session_state.clear()
