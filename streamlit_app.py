@@ -369,7 +369,7 @@ SEASONS = ["Payız", "Yaz"]
 SEASON_NONE = "Seçilməyib"
 
 STUDENT_INTRO = (
-    "Müraciətlərinizi və statusunuzu izləmək üçün <b>FİN kodunuzu</b> böyük hərflərlə yazın. "
+    "Məlumatları səhv qeyd etmisiniz və ya qeydiyyatdan keçməmisiniz. "
     "<b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. "
     "Qeydiyyatdan keçməmisinizsə, <a href=\"" + REGISTER_URL + "\" target=\"_blank\">arayış saytında</a> "
     "şifrə təyin edin və sonra bu səhifəyə qayıdıb yenidən daxil olun."
@@ -1282,6 +1282,7 @@ def show_login_message():
         st.warning("⚠️ Zəhmət olmasa, FİN kodunuzu daxil edin.")
     elif kind == "wrong":
         st.error("❌ FİN kod və ya şifrə yanlışdır.")
+        st.markdown(f'<div class="info-note">{STUDENT_INTRO}</div>', unsafe_allow_html=True)
     elif kind == "register":
         register_card()
 
@@ -1307,7 +1308,6 @@ def student_login_panel():
         st.info(
             "Müraciət qəbulu bitib, yeni müraciət etmək mümkün deyil. Sistemə daxil olub əvvəlki müraciətlərinizin statusuna və sənədlərinə baxa bilərsiniz."
         )
-    st.markdown(f'<div class="info-note">{STUDENT_INTRO}</div>', unsafe_allow_html=True)
 
     render_pw_reveal("student_pw_show")
     with st.form("student_login_form"):
@@ -3961,7 +3961,7 @@ I18N_TABLES = {
         'Payız': 'Autumn',
         'Yaz': 'Spring',
         'Seçilməyib': 'Not selected',
-        'Müraciətlərinizi və statusunuzu izləmək üçün <b>FİN kodunuzu</b> böyük hərflərlə yazın. <b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. Qeydiyyatdan keçməmisinizsə, <a href="': 'To track your applications and status, enter your <b>FIN code</b> in capital letters. If you registered on the <b>reference portal</b>, enter the <b>password</b> you set there. If you have not registered, set a password on the <a href="',
+        'Məlumatları səhv qeyd etmisiniz və ya qeydiyyatdan keçməmisiniz. <b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. Qeydiyyatdan keçməmisinizsə, <a href="': 'You entered incorrect details or you have not registered. If you registered on the <b>reference portal</b>, enter the <b>password</b> you set there. If you have not registered, set a password on the <a href="',
         '" target="_blank">arayış saytında</a> şifrə təyin edin və sonra bu səhifəyə qayıdıb yenidən daxil olun.': '" target="_blank">reference website</a> and then come back to this page and log in again.',
         '<div class="tyu-hi">✿ XOŞ GƏLMİSİNİZ ✿</div>': '<div class="tyu-hi">✿ WELCOME ✿</div>',
         '<div class="tyu-sub">Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri</div>': '<div class="tyu-sub">Students by group, applications and payment receipts</div>',
@@ -4210,7 +4210,7 @@ I18N_TABLES = {
         'Payız': 'Осень',
         'Yaz': 'Весна',
         'Seçilməyib': 'Не выбрано',
-        'Müraciətlərinizi və statusunuzu izləmək üçün <b>FİN kodunuzu</b> böyük hərflərlə yazın. <b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. Qeydiyyatdan keçməmisinizsə, <a href="': 'Чтобы отслеживать свои заявления и статус, введите свой <b>FIN-код</b> заглавными буквами. Если вы зарегистрированы на <b>портале справок</b>, введите <b>пароль</b>, который задали там. Если вы не зарегистрированы, задайте пароль на <a href="',
+        'Məlumatları səhv qeyd etmisiniz və ya qeydiyyatdan keçməmisiniz. <b>Arayış portalından</b> qeydiyyatdan keçmisinizsə, orada təyin etdiyiniz <b>şifrəni</b> daxil edin. Qeydiyyatdan keçməmisinizsə, <a href="': 'Вы ввели неверные данные или ещё не зарегистрированы. Если вы зарегистрированы на <b>портале справок</b>, введите <b>пароль</b>, который задали там. Если вы не зарегистрированы, задайте пароль на <a href="',
         '" target="_blank">arayış saytında</a> şifrə təyin edin və sonra bu səhifəyə qayıdıb yenidən daxil olun.': '" target="_blank">сайте справок</a> и затем вернитесь на эту страницу и войдите снова.',
         '<div class="tyu-hi">✿ XOŞ GƏLMİSİNİZ ✿</div>': '<div class="tyu-hi">✿ ДОБРО ПОЖАЛОВАТЬ ✿</div>',
         '<div class="tyu-sub">Qruplar üzrə tələbələr, müraciətlər və ödəniş qəbzləri</div>': '<div class="tyu-sub">Студенты по группам, заявления и квитанции об оплате</div>',
